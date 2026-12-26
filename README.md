@@ -1,4 +1,3 @@
-```markdown
 # 🌍 TerraGen 3D
 
 A procedural 3D multi-biome terrain generator and landscape editor for the web and Windows desktop. Built with **React + TypeScript + Vite + Three.js**, and packaged as a lightweight native desktop app using **Tauri v2**.
@@ -14,9 +13,9 @@ A procedural 3D multi-biome terrain generator and landscape editor for the web a
   * ❄️ **Winter** — snowy tundra and cracked ice pools
   * 🍂 **Autumn** — autumn woods
   * 🏜️ **Desert** — wind-sculpted dunes, cacti, and quicksand
-  * 🪨 **Canyon** — sedimentary strata and canyon walls
+  * ⛰️ **Canyon** — sedimentary strata and canyon walls
   * 🌋 **Volcanic** — basalt columns and glowing magma pools
-  * 🪷 **Swamp** — murky bog pools, lilypads, and lotus blossoms
+  * 🌿 **Swamp** — murky bog pools, lilypads, and lotus blossoms
   * 🌸 **Sakura** — cherry blossom groves
 
 ### 🖌️ Draw & Sculpt Tools
@@ -25,7 +24,7 @@ A procedural 3D multi-biome terrain generator and landscape editor for the web a
   * 🛤️ **Draw Path** — sketch custom trails
   * 🌊 **Draw River** — carve rivers manually (plus auto-river generation and width controls)
   * 💧 **Water / Ice / Mud** — paint custom liquid and surface patches
-  * 🪨 **Ponds, Trees & Stones** — manually place environment props
+  * 🌳 **Ponds, Trees & Stones** — manually place environment props
   * ⛰️ **Sculpt Landscape** — raise and shape terrain elevation
 
 ### 🏔️ Terrain, Pools & Foliage
@@ -65,9 +64,4 @@ git clone [https://github.com/fauyds/TerraGen.git](https://github.com/fauyds/Ter
 cd TerraGen
 npm install --legacy-peer-deps
 npm run dev
-
-```
-
-```
-
 ```
