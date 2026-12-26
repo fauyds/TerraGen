@@ -1164,7 +1164,12 @@ function SylvanWorldApp({
   const handleRegenerate = useCallback(() => {
     const nextSeed = Math.floor(1000 + Math.random() * 8999);
     setWorldState((prev) => {
-      const next = { ...prev, seed: nextSeed };
+      const next = {
+        ...prev,
+        seed: nextSeed,
+        removedAutoPaths: [],
+        removedAutoRivers: [],
+      };
       scheduleEngineUpdate(next, { rebuildWorld: true }, 0);
       return next;
     });

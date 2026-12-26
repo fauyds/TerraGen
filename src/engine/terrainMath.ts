@@ -86,6 +86,7 @@ export function evalSuppressRects(
 }
 
 export interface PathDefinition {
+  id: string;
   axis: "x" | "z";
   offset: number;
   slope: number;
@@ -1081,83 +1082,236 @@ export class TerrainEvaluator {
     };
   }
 
+  private separatePointsFromRivers(
+    rawPoints: BrushPoint[],
+    thisHalfWidth: number,
+    existingRivers: EvaluatedRiver[],
+    bankMargin = 2.6
+  ): BrushPoint[] {
+    if (existingRivers.length === 0 || rawPoints.length === 0) {
+      return rawPoints;
+    }
+
+    const pts = rawPoints.map((p) => ({ x: p.x, z: p.z }));
+    const edgePad = Math.max(2.0, thisHalfWidth * 1.26 + 0.5);
+    const minX = this.bounds.minX + edgePad;
+    const maxX = this.bounds.maxX - edgePad;
+    const minZ = this.bounds.minZ + edgePad;
+    const maxZ = this.bounds.maxZ - edgePad;
+
+    // Pick a single consistent side per (this river, existing river) pair so a
+    // stroke never flips across an existing river's centerline.
+    const preferredSides = existingRivers.map((other) => {
+      let signedSum = 0;
+      const samples = other.samples;
+      for (let pi = 0; pi < pts.length; pi++) {
+        const p = pts[pi];
+        let bestSq = Infinity;
+        let bestSigned = 0;
+        for (let i = 0; i < samples.length - 1; i++) {
+          const a = samples[i];
+          const b = samples[i + 1];
+          const { distSq, t } = distToSegmentSq(p.x, p.z, a.x, a.z, b.x, b.z);
+          if (distSq < bestSq) {
+            bestSq = distSq;
+            const cx = a.x + (b.x - a.x) * t;
+            const cz = a.z + (b.z - a.z) * t;
+            const nx = a.nx + (b.nx - a.nx) * t;
+            const nz = a.nz + (b.nz - a.nz) * t;
+            bestSigned = (p.x - cx) * nx + (p.z - cz) * nz;
+          }
+        }
+        signedSum += bestSigned;
+      }
+      return signedSum < 0 ? -1 : 1;
+    });
+
+    for (let pass = 0; pass < 3; pass++) {
+      let moved = false;
+      for (let rIdx = 0; rIdx < existingRivers.length; rIdx++) {
+        const other = existingRivers[rIdx];
+        const minClear =
+          (thisHalfWidth + other.halfWidth) * 1.26 + bankMargin;
+        const sideSign = preferredSides[rIdx];
+        const samples = other.samples;
+
+        for (let pi = 0; pi < pts.length; pi++) {
+          const p = pts[pi];
+          let bestSq = Infinity;
+          let cx = p.x;
+          let cz = p.z;
+          let nx = 1;
+          let nz = 0;
+
+          for (let i = 0; i < samples.length - 1; i++) {
+            const a = samples[i];
+            const b = samples[i + 1];
+            const { distSq, t } = distToSegmentSq(p.x, p.z, a.x, a.z, b.x, b.z);
+            if (distSq < bestSq) {
+              bestSq = distSq;
+              cx = a.x + (b.x - a.x) * t;
+              cz = a.z + (b.z - a.z) * t;
+              nx = a.nx + (b.nx - a.nx) * t;
+              nz = a.nz + (b.nz - a.nz) * t;
+            }
+          }
+
+          const dist = Math.sqrt(bestSq);
+          if (dist < minClear) {
+            const nLen = Math.hypot(nx, nz) || 1;
+            const unx = (nx / nLen) * sideSign;
+            const unz = (nz / nLen) * sideSign;
+            const targetX = cx + unx * minClear;
+            const targetZ = cz + unz * minClear;
+
+            const clampedX = Math.max(minX, Math.min(maxX, targetX));
+            const clampedZ = Math.max(minZ, Math.min(maxZ, targetZ));
+            // If pushing to preferredSide hits the world boundary and leaves the
+            // point still too close, try pushing to the opposite bank instead.
+            const newDist = Math.hypot(clampedX - cx, clampedZ - cz);
+            if (newDist < minClear * 0.92) {
+              const altX = Math.max(minX, Math.min(maxX, cx - unx * minClear));
+              const altZ = Math.max(minZ, Math.min(maxZ, cz - unz * minClear));
+              if (Math.hypot(altX - cx, altZ - cz) > newDist) {
+                p.x = altX;
+                p.z = altZ;
+                moved = true;
+                continue;
+              }
+            }
+            p.x = clampedX;
+            p.z = clampedZ;
+            moved = true;
+          }
+        }
+      }
+      if (!moved) break;
+    }
+
+    return pts;
+  }
+
   private buildAllRivers(): EvaluatedRiver[] {
     const rivers: EvaluatedRiver[] = [];
     const procCount = Math.max(0, Math.min(3, Math.round(this.state.riverCount)));
     const rng = mulberry32(this.state.seed + 8819);
 
-    // 1. Auto-generated procedural rivers winding organically across the active world
+    // 1. Auto-generated procedural rivers flow in strictly separated parallel
+    //    corridors along a shared dominant axis so they never cross or merge.
+    const alongZ = this.state.seed % 2 === 0;
+    const span = alongZ ? this.bounds.depth : this.bounds.width;
+    const perpMin = alongZ ? this.bounds.minX : this.bounds.minZ;
+    const perpMax = alongZ ? this.bounds.maxX : this.bounds.maxZ;
+    const alongMin = alongZ ? this.bounds.minZ : this.bounds.minX;
+
+    const maxHalfW = Math.max(0.8, this.state.riverWidth * 0.5);
+    const edgeMargin = Math.max(4.5, maxHalfW * 1.26 + 1.5);
+    const usableMin = perpMin + edgeMargin;
+    const usableMax = perpMax - edgeMargin;
+    const usableSpan = Math.max(6.0, usableMax - usableMin);
+
+    // Keep full ribbon width + dry land ridge between adjacent lane borders
+    const laneGap =
+      procCount > 1
+        ? Math.min(
+            (usableSpan * 0.55) / (procCount - 1),
+            maxHalfW * 2.0 * 1.26 + 3.0
+          )
+        : 0;
+    const totalLaneSpan = Math.max(
+      procCount * 2.0,
+      usableSpan - laneGap * Math.max(0, procCount - 1)
+    );
+    const laneWidth = totalLaneSpan / Math.max(1, procCount);
+
+    // Shuffle lane assignments deterministically per seed for natural variety
+    const laneOrder = Array.from({ length: procCount }, (_, i) => i);
+    for (let i = laneOrder.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      const tmp = laneOrder[i];
+      laneOrder[i] = laneOrder[j];
+      laneOrder[j] = tmp;
+    }
+
     for (let i = 0; i < procCount; i++) {
-      const alongZ = i % 2 === 0;
-      const span = alongZ ? this.bounds.depth : this.bounds.width;
-      const perpSpan = alongZ ? this.bounds.width : this.bounds.depth;
+      const laneIdx = laneOrder[i];
+      const laneMin = usableMin + laneIdx * (laneWidth + laneGap);
+      const laneMax = laneMin + laneWidth;
+      const laneCenter = (laneMin + laneMax) * 0.5;
+      const laneHalf = Math.max(0.8, (laneMax - laneMin) * 0.48);
+
+      const riverWidth = this.state.riverWidth * (i === 0 ? 1.0 : 0.85);
+      const thisHalfW = Math.max(0.8, riverWidth * 0.5);
       const steps = Math.max(24, Math.round(span / 2.2));
-      const baseOffset =
-        i === 0
-          ? (rng() - 0.5) * perpSpan * 0.24
-          : (i === 1 ? 1 : -1) * perpSpan * (0.2 + rng() * 0.14);
-      const slope = (rng() - 0.5) * 0.22;
+      const baseOffset = (rng() - 0.5) * laneHalf * 0.35;
+      const slope = (rng() - 0.5) * 0.14;
       const f1 = 0.048 + rng() * 0.022;
-      const a1 = 6.2 + rng() * 4.5;
+      const a1 = Math.min(laneHalf * 0.72, 6.2 + rng() * 4.5);
       const p1 = rng() * Math.PI * 2;
       const f2 = 0.022 + rng() * 0.012;
-      const a2 = 3.0 + rng() * 2.4;
+      const a2 = Math.min(laneHalf * 0.38, 3.0 + rng() * 2.4);
       const p2 = rng() * Math.PI * 2;
 
       const rawPts: BrushPoint[] = [];
       const edgePad = 1.0;
+      const alongCenter = alongZ ? this.bounds.centerZ : this.bounds.centerX;
+
       for (let s = 0; s <= steps; s++) {
         const u = s / steps;
+        const along = alongMin + edgePad + u * (span - edgePad * 2);
+        const localAlong = along - alongCenter;
+        const rawWave =
+          baseOffset +
+          slope * localAlong +
+          Math.sin(localAlong * f1 + p1) * a1 +
+          Math.cos(localAlong * f2 + p2) * a2;
+        // Softly compress waves inside this river's dedicated lane so curves
+        // remain organic and never clip into a neighboring river corridor.
+        const wave = Math.tanh(rawWave / laneHalf) * laneHalf;
+        const perp = Math.max(laneMin, Math.min(laneMax, laneCenter + wave));
+
         if (alongZ) {
-          const z =
-            this.bounds.minZ + edgePad + u * (this.bounds.depth - edgePad * 2);
-          const localZ = z - this.bounds.centerZ;
-          let x =
-            this.bounds.centerX +
-            baseOffset +
-            slope * localZ +
-            Math.sin(localZ * f1 + p1) * a1 +
-            Math.cos(localZ * f2 + p2) * a2;
-          x = Math.max(
-            this.bounds.minX + 4.5,
-            Math.min(this.bounds.maxX - 4.5, x)
-          );
-          rawPts.push({ x, z });
+          rawPts.push({ x: perp, z: along });
         } else {
-          const x =
-            this.bounds.minX + edgePad + u * (this.bounds.width - edgePad * 2);
-          const localX = x - this.bounds.centerX;
-          let z =
-            this.bounds.centerZ +
-            baseOffset +
-            slope * localX +
-            Math.sin(localX * f1 + p1) * a1 +
-            Math.cos(localX * f2 + p2) * a2;
-          z = Math.max(
-            this.bounds.minZ + 4.5,
-            Math.min(this.bounds.maxZ - 4.5, z)
-          );
-          rawPts.push({ x, z });
+          rawPts.push({ x: along, z: perp });
         }
       }
 
+      if (this.state.removedAutoRivers?.includes(i)) {
+        continue;
+      }
+
+      const separatedPts = this.separatePointsFromRivers(
+        rawPts,
+        thisHalfW,
+        rivers,
+        2.8
+      );
       const ev = this.evaluateRiverFromPolyline(
         `proc_river_${i}`,
-        rawPts,
-        this.state.riverWidth * (i === 0 ? 1.0 : 0.85),
+        separatedPts,
+        riverWidth,
         this.state.riverDepth,
         false
       );
       if (ev) rivers.push(ev);
     }
 
-    // 2. Hand-drawn manual rivers
+    // 2. Hand-drawn manual rivers (deflected smoothly away from existing rivers
+    //    so drawn waterways never enter inside another river)
     for (let i = 0; i < this.state.manualRivers.length; i++) {
       const mr = this.state.manualRivers[i];
       if (!mr.points || mr.points.length < 2) continue;
+      const thisHalfW = Math.max(0.8, mr.width * 0.5);
+      const separatedPts = this.separatePointsFromRivers(
+        mr.points,
+        thisHalfW,
+        rivers,
+        2.8
+      );
       const ev = this.evaluateRiverFromPolyline(
         mr.id,
-        mr.points,
+        separatedPts,
         mr.width,
         mr.depth,
         true
@@ -1418,6 +1572,7 @@ export class TerrainEvaluator {
       let def: PathDefinition;
       if (i === 0) {
         def = {
+          id: `auto_path_${i}`,
           axis: "z",
           offset: this.bounds.centerX + (rng() - 0.5) * 6.0,
           slope: (rng() - 0.5) * 0.24,
@@ -1433,6 +1588,7 @@ export class TerrainEvaluator {
         };
       } else if (i === 1) {
         def = {
+          id: `auto_path_${i}`,
           axis: "x",
           offset: this.bounds.centerZ + (rng() - 0.5) * 8.0,
           slope: (rng() - 0.5) * 0.26,
@@ -1448,6 +1604,7 @@ export class TerrainEvaluator {
         };
       } else if (i === 2) {
         def = {
+          id: `auto_path_${i}`,
           axis: "z",
           offset:
             this.bounds.centerX +
@@ -1465,6 +1622,7 @@ export class TerrainEvaluator {
         };
       } else if (i === 3) {
         def = {
+          id: `auto_path_${i}`,
           axis: "x",
           offset:
             this.bounds.centerZ +
@@ -1482,6 +1640,7 @@ export class TerrainEvaluator {
         };
       } else {
         def = {
+          id: `auto_path_${i}`,
           axis: "z",
           offset:
             this.bounds.centerX -
@@ -1497,6 +1656,10 @@ export class TerrainEvaluator {
           deflections: [],
           suppressZones: [],
         };
+      }
+
+      if (this.state.removedAutoPaths?.includes(i)) {
+        continue;
       }
 
       // Precompute constant-side deflection ONCE per (road, puddle) so the

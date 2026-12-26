@@ -118,7 +118,25 @@ export function normalizeWorldState(raw: Partial<WorldState>): WorldState {
       ? raw.drawnBiomeRegions
       : [],
     manualPaths: Array.isArray(raw.manualPaths) ? raw.manualPaths : [],
+    removedAutoPaths: Array.isArray(raw.removedAutoPaths)
+      ? Array.from(
+          new Set(
+            raw.removedAutoPaths
+              .map((n) => Math.round(Number(n)))
+              .filter((n) => Number.isFinite(n) && n >= 0 && n < 5)
+          )
+        )
+      : [],
     manualRivers: Array.isArray(raw.manualRivers) ? raw.manualRivers : [],
+    removedAutoRivers: Array.isArray(raw.removedAutoRivers)
+      ? Array.from(
+          new Set(
+            raw.removedAutoRivers
+              .map((n) => Math.round(Number(n)))
+              .filter((n) => Number.isFinite(n) && n >= 0 && n < 3)
+          )
+        )
+      : [],
     drawnWaters: Array.isArray(raw.drawnWaters)
       ? raw.drawnWaters.map((dw) => ({
           ...dw,

@@ -352,6 +352,33 @@ export const ControlDock: React.FC<ControlDockProps> = ({
     ? primaryChunkCfg?.puddleDepth ?? state.puddleDepth
     : state.puddleDepth;
 
+  const removedAutoPaths = state.removedAutoPaths ?? [];
+  const removedAutoRivers = state.removedAutoRivers ?? [];
+  const autoPathSlots = Array.from({ length: state.pathCount }, (_, i) => i);
+  const autoRiverSlots = Array.from({ length: state.riverCount }, (_, i) => i);
+  const activeAutoPathCount = autoPathSlots.filter(
+    (i) => !removedAutoPaths.includes(i)
+  ).length;
+  const activeAutoRiverCount = autoRiverSlots.filter(
+    (i) => !removedAutoRivers.includes(i)
+  ).length;
+  const hasRemovedAutoPathsInRange = activeAutoPathCount < state.pathCount;
+  const hasRemovedAutoRiversInRange = activeAutoRiverCount < state.riverCount;
+
+  const toggleAutoPath = (idx: number) => {
+    const next = removedAutoPaths.includes(idx)
+      ? removedAutoPaths.filter((n) => n !== idx)
+      : [...removedAutoPaths, idx].sort((a, b) => a - b);
+    onUpdateState({ removedAutoPaths: next }, { rebuildWorld: true });
+  };
+
+  const toggleAutoRiver = (idx: number) => {
+    const next = removedAutoRivers.includes(idx)
+      ? removedAutoRivers.filter((n) => n !== idx)
+      : [...removedAutoRivers, idx].sort((a, b) => a - b);
+    onUpdateState({ removedAutoRivers: next }, { rebuildWorld: true });
+  };
+
   const isSideDock = dockPosition === "left" || dockPosition === "right";
 
   const twoColGrid = isSideDock
@@ -738,13 +765,13 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                       {
                         mode: "path" as const,
                         title: "Draw Path",
-                        sub: `${state.manualPaths.length} drawn`,
+                        sub: `${activeAutoPathCount} auto · ${state.manualPaths.length} drawn`,
                         icon: <Route className="w-3.5 h-3.5" />,
                       },
                       {
                         mode: "river" as const,
                         title: "Draw River",
-                        sub: `${state.riverCount} auto · ${state.manualRivers.length} drawn`,
+                        sub: `${activeAutoRiverCount} auto · ${state.manualRivers.length} drawn`,
                         icon: <Waves className="w-3.5 h-3.5" />,
                       },
                       {
@@ -815,13 +842,43 @@ export const ControlDock: React.FC<ControlDockProps> = ({
 
                 <div
                   style={{ backgroundColor: colors.cardSurface }}
-                  className={`${cardBottomRight("md:col-span-4")} p-3.5 grid grid-cols-2 md:grid-cols-1 gap-2.5 items-center`}
+                  className={`${cardBottomRight("md:col-span-4")} p-3.5 grid grid-cols-2 gap-x-3 gap-y-2.5 items-center`}
                 >
+                  <SliderRow
+                    label="Auto Paths"
+                    valueLabel={
+                      state.pathCount === 0
+                        ? "Off"
+                        : hasRemovedAutoPathsInRange
+                        ? `${activeAutoPathCount}/${state.pathCount}`
+                        : `${state.pathCount} ${state.pathCount === 1 ? "Path" : "Paths"}`
+                    }
+                    min={0}
+                    max={5}
+                    step={1}
+                    value={state.pathCount}
+                    onChange={(pathCount) =>
+                      onUpdateState({ pathCount }, { rebuildWorld: true })
+                    }
+                  />
+                  <SliderRow
+                    label="Path Width"
+                    valueLabel={`${state.pathWidth.toFixed(1)}m`}
+                    min={1.2}
+                    max={6.0}
+                    step={0.1}
+                    value={state.pathWidth}
+                    onChange={(pathWidth) =>
+                      onUpdateState({ pathWidth }, { rebuildWorld: true })
+                    }
+                  />
                   <SliderRow
                     label="Auto Rivers"
                     valueLabel={
                       state.riverCount === 0
                         ? "Off"
+                        : hasRemovedAutoRiversInRange
+                        ? `${activeAutoRiverCount}/${state.riverCount}`
                         : `${state.riverCount} ${state.riverCount === 1 ? "River" : "Rivers"}`
                     }
                     min={0}
@@ -990,25 +1047,16 @@ export const ControlDock: React.FC<ControlDockProps> = ({
               <div className={twoColGrid}>
                 <div
                   style={{ backgroundColor: colors.cardSurface }}
-                  className={`${cardBottomLeft("md:col-span-7")} p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-4 items-center`}
+                  className={`${cardBottomLeft("md:col-span-6")} p-3.5 grid grid-cols-1 sm:grid-cols-3 gap-3.5 items-center`}
                 >
                   <SliderRow
-                    label="Drawn Path Width"
-                    valueLabel={`${state.manualPathWidth.toFixed(1)}m`}
-                    min={1.2}
-                    max={6.0}
-                    step={0.1}
-                    value={state.manualPathWidth}
-                    onChange={(manualPathWidth) =>
-                      onUpdateState({ manualPathWidth })
-                    }
-                  />
-                  <SliderRow
-                    label="Auto Roads"
+                    label="Auto Paths"
                     valueLabel={
                       state.pathCount === 0
                         ? "Off"
-                        : `${state.pathCount} ${state.pathCount === 1 ? "Road" : "Roads"}`
+                        : hasRemovedAutoPathsInRange
+                        ? `${activeAutoPathCount}/${state.pathCount}`
+                        : `${state.pathCount} ${state.pathCount === 1 ? "Path" : "Paths"}`
                     }
                     min={0}
                     max={5}
@@ -1018,60 +1066,156 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                       onUpdateState({ pathCount }, { rebuildWorld: true })
                     }
                   />
+                  <SliderRow
+                    label="Auto Width"
+                    valueLabel={`${state.pathWidth.toFixed(1)}m`}
+                    min={1.2}
+                    max={6.0}
+                    step={0.1}
+                    value={state.pathWidth}
+                    onChange={(pathWidth) =>
+                      onUpdateState({ pathWidth }, { rebuildWorld: true })
+                    }
+                  />
+                  <SliderRow
+                    label="Drawn Width"
+                    valueLabel={`${state.manualPathWidth.toFixed(1)}m`}
+                    min={1.2}
+                    max={6.0}
+                    step={0.1}
+                    value={state.manualPathWidth}
+                    onChange={(manualPathWidth) =>
+                      onUpdateState({ manualPathWidth })
+                    }
+                  />
                 </div>
 
                 <div
                   style={{ backgroundColor: colors.cardSurface }}
-                  className={`${cardBottomRight("md:col-span-5")} p-3.5 flex items-center justify-between gap-2`}
+                  className={`${cardBottomRight("md:col-span-6")} p-3.5 flex flex-col justify-between gap-2.5`}
                 >
-                  <div className="min-w-0">
-                    <div
-                      className="text-xs font-semibold"
-                      style={{ color: colors.textPrimary }}
-                    >
-                      Manual Paths ({state.manualPaths.length})
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div
+                        className="text-xs font-semibold"
+                        style={{ color: colors.textPrimary }}
+                      >
+                        Manual Paths ({state.manualPaths.length})
+                      </div>
+                      <p
+                        className="text-[11px]"
+                        style={{ color: colors.textSecondary }}
+                      >
+                        Drag on terrain to carve footpaths.
+                      </p>
                     </div>
-                    <p
-                      className="text-[11px]"
-                      style={{ color: colors.textSecondary }}
-                    >
-                      Drag on terrain to carve footpaths.
-                    </p>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={state.manualPaths.length === 0}
+                        onClick={onUndoManualPath}
+                        title="Undo manual path"
+                        aria-label="Undo manual path"
+                        style={{
+                          backgroundColor: colors.nestedElementSurface,
+                          color: colors.textPrimary,
+                          opacity: state.manualPaths.length === 0 ? 0.45 : 1,
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        <Undo2 className="w-3 h-3" />
+                        <span>Undo</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={state.manualPaths.length === 0}
+                        onClick={onClearManualPaths}
+                        title="Clear manual paths"
+                        aria-label="Clear manual paths"
+                        style={{
+                          backgroundColor: colors.buttonTertiarySubtle,
+                          color: colors.buttonTertiaryText,
+                          opacity: state.manualPaths.length === 0 ? 0.45 : 1,
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Clear</span>
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      disabled={state.manualPaths.length === 0}
-                      onClick={onUndoManualPath}
-                      title="Undo manual path"
-                      aria-label="Undo manual path"
-                      style={{
-                        backgroundColor: colors.nestedElementSurface,
-                        color: colors.textPrimary,
-                        opacity: state.manualPaths.length === 0 ? 0.45 : 1,
-                      }}
-                      className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
-                    >
-                      <Undo2 className="w-3 h-3" />
-                      <span>Undo</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={state.manualPaths.length === 0}
-                      onClick={onClearManualPaths}
-                      title="Clear manual paths"
-                      aria-label="Clear manual paths"
-                      style={{
-                        backgroundColor: colors.buttonTertiarySubtle,
-                        color: colors.buttonTertiaryText,
-                        opacity: state.manualPaths.length === 0 ? 0.45 : 1,
-                      }}
-                      className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                      <span>Clear</span>
-                    </button>
-                  </div>
+
+                  {state.pathCount > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className="text-[10px] font-semibold uppercase tracking-wide mr-0.5"
+                        style={{ color: colors.textSecondary }}
+                      >
+                        Auto ({activeAutoPathCount}/{state.pathCount}):
+                      </span>
+                      {autoPathSlots.map((idx) => {
+                        const isRemoved = removedAutoPaths.includes(idx);
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => toggleAutoPath(idx)}
+                            title={
+                              isRemoved
+                                ? `Restore auto Path ${idx + 1}`
+                                : `Remove auto Path ${idx + 1}`
+                            }
+                            aria-label={
+                              isRemoved
+                                ? `Restore auto Path ${idx + 1}`
+                                : `Remove auto Path ${idx + 1}`
+                            }
+                            style={{
+                              backgroundColor: colors.nestedElementSurface,
+                              color: isRemoved
+                                ? colors.textSecondary
+                                : colors.textPrimary,
+                              border: isRemoved
+                                ? `1px dashed ${colors.hairline}`
+                                : "1px solid transparent",
+                              opacity: isRemoved ? 0.7 : 1,
+                            }}
+                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer transition-all hover:opacity-90 ${
+                              isRemoved ? "line-through" : ""
+                            }`}
+                          >
+                            <span>Path {idx + 1}</span>
+                            {isRemoved ? (
+                              <Plus className="w-3 h-3 shrink-0" />
+                            ) : (
+                              <X className="w-3 h-3 shrink-0" />
+                            )}
+                          </button>
+                        );
+                      })}
+                      {hasRemovedAutoPathsInRange && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateState(
+                              { removedAutoPaths: [] },
+                              { rebuildWorld: true }
+                            )
+                          }
+                          title="Restore all auto paths"
+                          aria-label="Restore all auto paths"
+                          style={{
+                            backgroundColor: colors.buttonTertiarySubtle,
+                            color: colors.buttonTertiaryText,
+                          }}
+                          className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer hover:opacity-90"
+                        >
+                          <RotateCcw className="w-2.5 h-2.5" />
+                          <span>Restore All</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -1080,13 +1224,15 @@ export const ControlDock: React.FC<ControlDockProps> = ({
               <div className={twoColGrid}>
                 <div
                   style={{ backgroundColor: colors.cardSurface }}
-                  className={`${cardBottomLeft("md:col-span-8")} p-3.5 grid grid-cols-1 sm:grid-cols-3 gap-4 items-center`}
+                  className={`${cardBottomLeft("md:col-span-6")} p-3.5 grid grid-cols-1 sm:grid-cols-3 gap-3.5 items-center`}
                 >
                   <SliderRow
-                    label="Procedural Rivers"
+                    label="Auto Rivers"
                     valueLabel={
                       state.riverCount === 0
                         ? "Off"
+                        : hasRemovedAutoRiversInRange
+                        ? `${activeAutoRiverCount}/${state.riverCount}`
                         : `${state.riverCount}`
                     }
                     min={0}
@@ -1123,56 +1269,130 @@ export const ControlDock: React.FC<ControlDockProps> = ({
 
                 <div
                   style={{ backgroundColor: colors.cardSurface }}
-                  className={`${cardBottomRight("md:col-span-4")} p-3.5 flex items-center justify-between gap-2`}
+                  className={`${cardBottomRight("md:col-span-6")} p-3.5 flex flex-col justify-between gap-2.5`}
                 >
-                  <div className="min-w-0">
-                    <div
-                      className="text-xs font-semibold"
-                      style={{ color: colors.textPrimary }}
-                    >
-                      Drawn Rivers ({state.manualRivers.length})
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div
+                        className="text-xs font-semibold"
+                        style={{ color: colors.textPrimary }}
+                      >
+                        Drawn Rivers ({state.manualRivers.length})
+                      </div>
+                      <p
+                        className="text-[11px]"
+                        style={{ color: colors.textSecondary }}
+                      >
+                        Sloped 3D ribbons.
+                      </p>
                     </div>
-                    <p
-                      className="text-[11px]"
-                      style={{ color: colors.textSecondary }}
-                    >
-                      Sloped 3D ribbons.
-                    </p>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={state.manualRivers.length === 0}
+                        onClick={onUndoManualRiver}
+                        title="Undo manual river"
+                        aria-label="Undo manual river"
+                        style={{
+                          backgroundColor: colors.nestedElementSurface,
+                          color: colors.textPrimary,
+                          opacity: state.manualRivers.length === 0 ? 0.45 : 1,
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        <Undo2 className="w-3 h-3" />
+                        <span>Undo</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={state.manualRivers.length === 0}
+                        onClick={onClearManualRivers}
+                        title="Clear manual rivers"
+                        aria-label="Clear manual rivers"
+                        style={{
+                          backgroundColor: colors.buttonTertiarySubtle,
+                          color: colors.buttonTertiaryText,
+                          opacity: state.manualRivers.length === 0 ? 0.45 : 1,
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Clear</span>
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      disabled={state.manualRivers.length === 0}
-                      onClick={onUndoManualRiver}
-                      title="Undo manual river"
-                      aria-label="Undo manual river"
-                      style={{
-                        backgroundColor: colors.nestedElementSurface,
-                        color: colors.textPrimary,
-                        opacity: state.manualRivers.length === 0 ? 0.45 : 1,
-                      }}
-                      className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
-                    >
-                      <Undo2 className="w-3 h-3" />
-                      <span>Undo</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={state.manualRivers.length === 0}
-                      onClick={onClearManualRivers}
-                      title="Clear manual rivers"
-                      aria-label="Clear manual rivers"
-                      style={{
-                        backgroundColor: colors.buttonTertiarySubtle,
-                        color: colors.buttonTertiaryText,
-                        opacity: state.manualRivers.length === 0 ? 0.45 : 1,
-                      }}
-                      className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                      <span>Clear</span>
-                    </button>
-                  </div>
+
+                  {state.riverCount > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className="text-[10px] font-semibold uppercase tracking-wide mr-0.5"
+                        style={{ color: colors.textSecondary }}
+                      >
+                        Auto ({activeAutoRiverCount}/{state.riverCount}):
+                      </span>
+                      {autoRiverSlots.map((idx) => {
+                        const isRemoved = removedAutoRivers.includes(idx);
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => toggleAutoRiver(idx)}
+                            title={
+                              isRemoved
+                                ? `Restore auto River ${idx + 1}`
+                                : `Remove auto River ${idx + 1}`
+                            }
+                            aria-label={
+                              isRemoved
+                                ? `Restore auto River ${idx + 1}`
+                                : `Remove auto River ${idx + 1}`
+                            }
+                            style={{
+                              backgroundColor: colors.nestedElementSurface,
+                              color: isRemoved
+                                ? colors.textSecondary
+                                : colors.textPrimary,
+                              border: isRemoved
+                                ? `1px dashed ${colors.hairline}`
+                                : "1px solid transparent",
+                              opacity: isRemoved ? 0.7 : 1,
+                            }}
+                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer transition-all hover:opacity-90 ${
+                              isRemoved ? "line-through" : ""
+                            }`}
+                          >
+                            <span>River {idx + 1}</span>
+                            {isRemoved ? (
+                              <Plus className="w-3 h-3 shrink-0" />
+                            ) : (
+                              <X className="w-3 h-3 shrink-0" />
+                            )}
+                          </button>
+                        );
+                      })}
+                      {hasRemovedAutoRiversInRange && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateState(
+                              { removedAutoRivers: [] },
+                              { rebuildWorld: true }
+                            )
+                          }
+                          title="Restore all auto rivers"
+                          aria-label="Restore all auto rivers"
+                          style={{
+                            backgroundColor: colors.buttonTertiarySubtle,
+                            color: colors.buttonTertiaryText,
+                          }}
+                          className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer hover:opacity-90"
+                        >
+                          <RotateCcw className="w-2.5 h-2.5" />
+                          <span>Restore All</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -2245,7 +2465,11 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                         : "Path Count"
                     }
                     valueLabel={
-                      effPathCount === 1 ? "1 Path" : `${effPathCount} Paths`
+                      !isChunkScope && hasRemovedAutoPathsInRange
+                        ? `${activeAutoPathCount}/${effPathCount} Paths`
+                        : effPathCount === 1
+                        ? "1 Path"
+                        : `${effPathCount} Paths`
                     }
                     min={0}
                     max={5}

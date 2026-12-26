@@ -251,10 +251,12 @@ export interface WorldState {
   drawnBiomeRegions: DrawnBiomeRegion[];
   manualPathWidth: number;
   manualPaths: ManualPathStroke[];
+  removedAutoPaths: number[];
   riverCount: number; // 0..3
   riverWidth: number; // 1.6..6.5
   riverDepth: number; // 0.3..2.2
   manualRivers: ManualRiverStroke[];
+  removedAutoRivers: number[];
   surfaceBrushKind: SurfacePaintKind;
   waterBrushRadius: number; // 1.8..14.0
   waterBrushDepth: number; // 0.3..4.0
