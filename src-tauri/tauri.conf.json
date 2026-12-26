@@ -1,1 +1,22 @@
-placeholder
+{
+  "productName": "TerraGen 3D",
+  "version": "0.1.0",
+  "identifier": "com.fauyds.terragen3d",
+  "build": {
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "TerraGen 3D",
+        "width": 1280,
+        "height": 800,
+        "resizable": true
+      }
+    ]
+  },
+  "bundle": {
+    "active": false
+  }
+}
