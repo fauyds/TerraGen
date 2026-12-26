@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { GLTFExporter } from "three/addons/exporters/GLTFExporter.js";
 import { BiomeId } from "../types/world";
 import { CustomTextureOverrides, SharedTextureLibrary } from "./textures";
+import { saveBlobFile } from "../utils/fileIO";
 
 export interface BiomeExportGroup {
   biomeId: BiomeId;
@@ -28,17 +29,6 @@ export interface ExportScenePayload {
   biomeGroups: BiomeExportGroup[];
   textures: SharedTextureLibrary;
   customOverrides: CustomTextureOverrides;
-}
-
-function downloadBlob(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
 async function canvasToUint8Array(
@@ -208,20 +198,26 @@ function disposeExportGroup(group: THREE.Group): void {
   mats.forEach((m) => m.dispose());
 }
 
-export function exportSceneGLB(payload: ExportScenePayload): Promise<string> {
+export function exportSceneGLB(
+  payload: ExportScenePayload
+): Promise<{ filename: string; cancelled: boolean }> {
   return new Promise((resolve, reject) => {
     const expGroup = buildExportableSceneGroup(payload);
     const exporter = new GLTFExporter();
     exporter.parse(
       expGroup,
-      (result) => {
+      async (result) => {
         disposeExportGroup(expGroup);
-        const blob = new Blob([result as ArrayBuffer], {
-          type: "model/gltf-binary",
-        });
-        const filename = `terragen_${payload.seed}.glb`;
-        downloadBlob(blob, filename);
-        resolve(filename);
+        try {
+          const blob = new Blob([result as ArrayBuffer], {
+            type: "model/gltf-binary",
+          });
+          const filename = `terragen_${payload.seed}.glb`;
+          const res = await saveBlobFile(blob, filename);
+          resolve({ filename: res.filename, cancelled: res.cancelled });
+        } catch (err) {
+          reject(err);
+        }
       },
       (err) => {
         disposeExportGroup(expGroup);
@@ -253,7 +249,7 @@ interface FbxNode {
 
 export async function exportSceneFBX(
   payload: ExportScenePayload
-): Promise<{ filename: string; meshCount: number }> {
+): Promise<{ filename: string; meshCount: number; cancelled: boolean }> {
   const expGroup = buildExportableSceneGroup(payload);
   const enc = new TextEncoder();
 
@@ -843,11 +839,15 @@ export async function exportSceneFBX(
 
   disposeExportGroup(expGroup);
   const filename = `terragen_${payload.seed}.fbx`;
-  downloadBlob(
+  const res = await saveBlobFile(
     new Blob([buf], { type: "application/octet-stream" }),
     filename
   );
-  return { filename, meshCount: meshModelCount };
+  return {
+    filename: res.filename,
+    meshCount: meshModelCount,
+    cancelled: res.cancelled,
+  };
 }
 
 // Pure-JS Uncompressed ZIP Builder (Store Method 0 + CRC32)
@@ -871,7 +871,7 @@ function crc32(bytes: Uint8Array): number {
 
 export async function exportSceneTexturesZip(
   payload: ExportScenePayload
-): Promise<{ filename: string; count: number }> {
+): Promise<{ filename: string; count: number; cancelled: boolean }> {
   const entries: Array<{ name: string; data: Uint8Array }> = [];
   const seenNames = new Set<string>();
 
@@ -1010,6 +1010,10 @@ export async function exportSceneTexturesZip(
   ];
   const zipBlob = new Blob(blobParts, { type: "application/zip" });
   const filename = `terragen_textures_${payload.seed}.zip`;
-  downloadBlob(zipBlob, filename);
-  return { filename, count: entries.length };
+  const res = await saveBlobFile(zipBlob, filename);
+  return {
+    filename: res.filename,
+    count: entries.length,
+    cancelled: res.cancelled,
+  };
 }

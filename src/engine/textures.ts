@@ -1581,6 +1581,10 @@ export function synthesizeProceduralMaterial(
     baseCol.lerp(new THREE.Color("#c89b5c"), 0.7);
     accCol.lerp(new THREE.Color("#e8cfa0"), 0.6);
   }
+  if (kw.includes("mud") || kw.includes("clay") || kw.includes("mire")) {
+    baseCol.lerp(new THREE.Color("#4a392b"), 0.52);
+    accCol.lerp(new THREE.Color("#8a6c4e"), 0.48);
+  }
   if (kw.includes("pink") || kw.includes("sakura") || kw.includes("cherry")) {
     baseCol.lerp(new THREE.Color("#d982a8"), 0.65);
     accCol.lerp(new THREE.Color("#ffe0ed"), 0.7);

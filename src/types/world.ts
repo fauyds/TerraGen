@@ -6,7 +6,8 @@ export type BiomeId =
   | "desert"
   | "volcanic"
   | "swamp"
-  | "sakura";
+  | "sakura"
+  | "muddy";
 
 export type PoolTextureKind = "mud" | "ice" | "quicksand" | "bog" | "magma";
 
@@ -186,7 +187,8 @@ export type StylePresetId =
   | "frost"
   | "volcanic"
   | "desert"
-  | "sakura";
+  | "sakura"
+  | "muddy";
 
 export type ZoneGridCoord = -3 | -2 | -1 | 0 | 1 | 2 | 3 | 4;
 export type ZoneKey = `${ZoneGridCoord},${ZoneGridCoord}`;
@@ -333,6 +335,7 @@ export interface BiomePreset {
   puddleEmissiveIntensity: number;
   puddleRoughness: number;
   puddleMetalness: number;
+  riverColor: number;
 }
 
 export interface LightingConfig {

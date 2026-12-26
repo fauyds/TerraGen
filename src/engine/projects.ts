@@ -11,6 +11,7 @@ import {
   ZoneConfig,
   ZoneKey,
 } from "../types/world";
+import { saveBlobFile } from "../utils/fileIO";
 
 const STORAGE_KEY = "sylvan_grove_projects_v1";
 const AUTOSAVE_KEY = "sylvan_grove_autosave_v1";
@@ -338,13 +339,13 @@ export function loadAutosaveDraft(): SavedProject | null {
   }
 }
 
-export function exportProjectJson(
+export async function exportProjectJson(
   name: string,
   state: WorldState,
   camera: SavedCameraState,
   ui?: SavedUIState,
   customMaterials?: Partial<Record<TextureTargetId, SavedMaterialOverride>>
-): string {
+): Promise<{ filename: string; cancelled: boolean }> {
   const cleanName = name.trim() || `terragen_${state.seed}`;
   const payload = buildProjectRecord(
     `export_${Date.now()}`,
@@ -361,15 +362,8 @@ export function exportProjectJson(
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_|_$/g, "");
   const filename = `${slug || "terragen"}_${state.seed}.json`;
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
-  return filename;
+  const res = await saveBlobFile(blob, filename);
+  return { filename: res.filename, cancelled: res.cancelled };
 }
 
 export async function parseImportedProjectFile(

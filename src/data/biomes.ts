@@ -110,6 +110,7 @@ export const BIOME_PRESETS: Record<BiomeId, BiomePreset> = {
     puddleEmissiveIntensity: 0,
     puddleRoughness: 0.22,
     puddleMetalness: 0.08,
+    riverColor: 0x348ea6,
   },
   alpine: {
     id: "alpine",
@@ -159,6 +160,7 @@ export const BIOME_PRESETS: Record<BiomeId, BiomePreset> = {
     puddleEmissiveIntensity: 0.16,
     puddleRoughness: 0.09,
     puddleMetalness: 0.16,
+    riverColor: 0x80d4f7,
   },
   autumn: {
     id: "autumn",
@@ -207,6 +209,7 @@ export const BIOME_PRESETS: Record<BiomeId, BiomePreset> = {
     puddleEmissiveIntensity: 0,
     puddleRoughness: 0.2,
     puddleMetalness: 0.1,
+    riverColor: 0x7d6b47,
   },
   redwood: {
     id: "redwood",
@@ -255,6 +258,7 @@ export const BIOME_PRESETS: Record<BiomeId, BiomePreset> = {
     puddleEmissiveIntensity: 0,
     puddleRoughness: 0.34,
     puddleMetalness: 0.04,
+    riverColor: 0x9c5a3c,
   },
   desert: {
     id: "desert",
@@ -303,6 +307,7 @@ export const BIOME_PRESETS: Record<BiomeId, BiomePreset> = {
     puddleEmissiveIntensity: 0,
     puddleRoughness: 0.38,
     puddleMetalness: 0.04,
+    riverColor: 0x32b5a0,
   },
   volcanic: {
     id: "volcanic",
@@ -351,6 +356,7 @@ export const BIOME_PRESETS: Record<BiomeId, BiomePreset> = {
     puddleEmissiveIntensity: 1.35,
     puddleRoughness: 0.34,
     puddleMetalness: 0.08,
+    riverColor: 0x3e4d57,
   },
   swamp: {
     id: "swamp",
@@ -399,6 +405,7 @@ export const BIOME_PRESETS: Record<BiomeId, BiomePreset> = {
     puddleEmissiveIntensity: 0.12,
     puddleRoughness: 0.14,
     puddleMetalness: 0.14,
+    riverColor: 0x456b38,
   },
   sakura: {
     id: "sakura",
@@ -448,6 +455,57 @@ export const BIOME_PRESETS: Record<BiomeId, BiomePreset> = {
     puddleEmissiveIntensity: 0.08,
     puddleRoughness: 0.1,
     puddleMetalness: 0.12,
+    riverColor: 0x68b5c7,
+  },
+  muddy: {
+    id: "muddy",
+    name: "Muddy Flats",
+    shortName: "Muddy",
+    description: "Heavy wet clay flats, glossy rain mires & sparse gnarled woods",
+    assetSummary: "Gnarled Scrub & Pines · Wet Slate, Granite & Basalt · Mud Mires",
+    swatch: "#6b4f3a",
+    accentSwatch: "#9e8364",
+    reliefMult: 0.44,
+    ridgeWeight: 0.0,
+    duneWeight: 0.0,
+    strataWeight: 0.0,
+    elevationOffset: -0.95,
+    groundPrimary: 0x4a392b,
+    groundSecondary: 0x5f4a36,
+    groundAccent: 0x6e5c44,
+    groundLitter: 0x36281d,
+    pathSoil: 0x7b634a,
+    pathEdge: 0x4d4030,
+    craterRim: 0x47382b,
+    craterMud: 0x261d16,
+    pineRatioBias: 0.18,
+    densityMult: 0.58,
+    heightMult: 0.85,
+    spreadMult: 1.18,
+    rockMult: 1.15,
+    puddleMult: 2.35,
+    stoneMix: [
+      { type: "slate", weight: 0.45 },
+      { type: "granite", weight: 0.35 },
+      { type: "basalt", weight: 0.2 },
+    ],
+    snowFoliage: false,
+    hasCacti: false,
+    cactusDensity: 0,
+    hasLilypads: false,
+    useBasaltRocks: false,
+    poolKind: "mud",
+    pineFoliageTints: [0x6e7c58, 0x5d6b4b, 0x7c865e],
+    broadFoliageTints: [0x7e8554, 0x6c7548, 0x8f8a58, 0x5e6943],
+    barkTint: 0x756455,
+    rockTint: 0x8c8175,
+    puddleLabel: "Mud Mire",
+    puddleColor: 0x4c3a2b,
+    puddleEmissive: 0x160f0a,
+    puddleEmissiveIntensity: 0.08,
+    puddleRoughness: 0.08,
+    puddleMetalness: 0.18,
+    riverColor: 0x5e432e,
   },
 };
 
@@ -581,6 +639,15 @@ export const MATERIAL_STYLE_PRESETS: MaterialStylePreset[] = [
     contrast: 0.38,
     grain: 0.3,
   },
+  {
+    id: "muddy",
+    label: "Muddy",
+    swatch: "#6b4f3a",
+    baseHex: "#4a392b",
+    accentHex: "#8c6e50",
+    contrast: 0.5,
+    grain: 0.65,
+  },
 ];
 
 const INNER_DEFAULT_BIOMES: Partial<Record<ZoneKey, BiomeId>> = {
@@ -604,6 +671,7 @@ const BIOME_RING_CYCLE: BiomeId[] = [
   "volcanic",
   "swamp",
   "sakura",
+  "muddy",
 ];
 
 export function getDefaultBiomeForCoord(

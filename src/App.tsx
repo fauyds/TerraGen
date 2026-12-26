@@ -883,14 +883,26 @@ function SylvanWorldApp({
         preset: cameraPresetRef.current,
       };
       const customMaterials = engineRef.current?.exportCustomMaterials();
-      const filename = exportProjectJson(
-        name,
-        worldStateRef.current,
-        cam,
-        uiStateRef.current,
-        customMaterials
-      );
-      showToast(`Saved ${filename}`);
+      void (async () => {
+        try {
+          const { filename, cancelled } = await exportProjectJson(
+            name,
+            worldStateRef.current,
+            cam,
+            uiStateRef.current,
+            customMaterials
+          );
+          if (cancelled) {
+            showToast("JSON export cancelled");
+          } else {
+            showToast(`Saved ${filename}`);
+          }
+        } catch (err) {
+          showToast(
+            `JSON export failed: ${err instanceof Error ? err.message : "error"}`
+          );
+        }
+      })();
     },
     [showToast]
   );
@@ -1210,8 +1222,8 @@ function SylvanWorldApp({
     if (!engineRef.current) return;
     showToast("Exporting .GLB world...");
     try {
-      const file = await engineRef.current.exportGLB();
-      showToast(`Exported ${file}`);
+      const { filename, cancelled } = await engineRef.current.exportGLB();
+      showToast(cancelled ? "GLB export cancelled" : `Exported ${filename}`);
     } catch (err) {
       showToast(
         `GLB export failed: ${err instanceof Error ? err.message : "error"}`
@@ -1223,8 +1235,13 @@ function SylvanWorldApp({
     if (!engineRef.current) return;
     showToast("Building Binary .FBX 7.4...");
     try {
-      const { meshCount } = await engineRef.current.exportFBX();
-      showToast(`Exported Binary .FBX (${meshCount} meshes + textures)`);
+      const { filename, meshCount, cancelled } =
+        await engineRef.current.exportFBX();
+      showToast(
+        cancelled
+          ? "FBX export cancelled"
+          : `Exported ${filename} (${meshCount} meshes + textures)`
+      );
     } catch (err) {
       showToast(
         `FBX export failed: ${err instanceof Error ? err.message : "error"}`
@@ -1236,8 +1253,13 @@ function SylvanWorldApp({
     if (!engineRef.current) return;
     showToast("Packaging PNG textures...");
     try {
-      const { count } = await engineRef.current.exportTexturesZip();
-      showToast(`Exported ${count} textures in .ZIP`);
+      const { filename, count, cancelled } =
+        await engineRef.current.exportTexturesZip();
+      showToast(
+        cancelled
+          ? "ZIP export cancelled"
+          : `Exported ${filename} (${count} textures)`
+      );
     } catch (err) {
       showToast(
         `ZIP export failed: ${err instanceof Error ? err.message : "error"}`

@@ -919,7 +919,7 @@ export class ForestSceneEngine {
     return groups;
   }
 
-  public async exportGLB(): Promise<string> {
+  public async exportGLB(): Promise<{ filename: string; cancelled: boolean }> {
     return exportSceneGLB({
       seed: this.state.seed,
       biomeGroups: this.getExportBiomeGroups(),
@@ -928,7 +928,11 @@ export class ForestSceneEngine {
     });
   }
 
-  public async exportFBX(): Promise<{ filename: string; meshCount: number }> {
+  public async exportFBX(): Promise<{
+    filename: string;
+    meshCount: number;
+    cancelled: boolean;
+  }> {
     return exportSceneFBX({
       seed: this.state.seed,
       biomeGroups: this.getExportBiomeGroups(),
@@ -940,6 +944,7 @@ export class ForestSceneEngine {
   public async exportTexturesZip(): Promise<{
     filename: string;
     count: number;
+    cancelled: boolean;
   }> {
     return exportSceneTexturesZip({
       seed: this.state.seed,
@@ -1139,7 +1144,42 @@ export class ForestSceneEngine {
     const count = samples.length;
     const positions = new Float32Array(count * 2 * 3);
     const uvs = new Float32Array(count * 2 * 2);
+    const colors = new Float32Array(count * 2 * 3);
     const indices: number[] = [];
+
+    const tmpCol = new THREE.Color();
+    const writeBlendedRiverColor = (
+      vx: number,
+      vz: number,
+      vertIdx: number
+    ): void => {
+      const weights = this.evaluator.getBiomeBlendAt(vx, vz);
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let wSum = 0;
+      for (let wIdx = 0; wIdx < weights.length; wIdx++) {
+        const entry = weights[wIdx];
+        tmpCol.setHex(entry.biome.riverColor);
+        r += tmpCol.r * entry.weight;
+        g += tmpCol.g * entry.weight;
+        b += tmpCol.b * entry.weight;
+        wSum += entry.weight;
+      }
+      if (wSum > 0.0001) {
+        r /= wSum;
+        g /= wSum;
+        b /= wSum;
+      } else {
+        tmpCol.setHex(BIOME_PRESETS[river.dominantBiome].riverColor);
+        r = tmpCol.r;
+        g = tmpCol.g;
+        b = tmpCol.b;
+      }
+      colors[vertIdx * 3] = r;
+      colors[vertIdx * 3 + 1] = g;
+      colors[vertIdx * 3 + 2] = b;
+    };
 
     for (let i = 0; i < count; i++) {
       const s = samples[i];
@@ -1162,6 +1202,9 @@ export class ForestSceneEngine {
       positions[viR * 3 + 1] = s.waterY;
       positions[viR * 3 + 2] = rz;
 
+      writeBlendedRiverColor(lx, lz, viL);
+      writeBlendedRiverColor(rx, rz, viR);
+
       const vCoord = s.arcLen * 0.22;
       uvs[viL * 2] = 0;
       uvs[viL * 2 + 1] = vCoord;
@@ -1182,6 +1225,7 @@ export class ForestSceneEngine {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
     geo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+    geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
     geo.setIndex(indices);
     geo.computeVertexNormals();
     return geo;
@@ -1448,8 +1492,14 @@ export class ForestSceneEngine {
         new THREE.Float32BufferAttribute(positions, 3)
       );
       geo.setIndex(indices);
+      const previewMid = pts[Math.floor(pts.length * 0.5)];
       const mat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(mode === "river" ? "#38bdf8" : "#e5b884"),
+        color: new THREE.Color(
+          mode === "river"
+            ? this.evaluator.getDominantBiomeAt(previewMid.x, previewMid.z)
+                .riverColor
+            : 0xe5b884
+        ),
         transparent: true,
         opacity: 0.62,
         depthWrite: false,
@@ -1495,7 +1545,10 @@ export class ForestSceneEngine {
         : mode === "sculpt"
         ? "#fbbf24"
         : mode === "river"
-        ? "#38bdf8"
+        ? `#${this.evaluator
+            .getDominantBiomeAt(wx, wz)
+            .riverColor.toString(16)
+            .padStart(6, "0")}`
         : "#f0c286";
 
     const segs = 32;
@@ -1589,29 +1642,18 @@ export class ForestSceneEngine {
 
       const isSwamp = biome.hasLilypads;
       const isIce = biome.poolKind === "ice";
-      const isVolcanic = biome.poolKind === "magma";
-
-      const waterTint = isSwamp
-        ? 0x45633a
-        : isIce
-        ? 0x6ec0e6
-        : isVolcanic
-        ? 0x4c5f68
-        : 0x3a8ca3;
+      const isMuddy = biome.id === "muddy";
 
       const mat = new THREE.MeshStandardMaterial({
-        map: isSwamp
-          ? this.sharedTextures.poolBog
-          : this.sharedTextures.riverWater,
-        bumpMap: isSwamp
-          ? this.sharedTextures.poolBogBump
-          : this.sharedTextures.riverWaterBump,
+        map: this.sharedTextures.riverWater,
+        bumpMap: this.sharedTextures.riverWaterBump,
         bumpScale: 0.035,
-        color: new THREE.Color(waterTint),
-        roughness: isSwamp ? 0.16 : 0.12,
-        metalness: 0.08,
+        color: new THREE.Color(0xffffff),
+        vertexColors: true,
+        roughness: isSwamp ? 0.16 : isMuddy ? 0.14 : isIce ? 0.1 : 0.12,
+        metalness: isMuddy ? 0.1 : 0.08,
         transparent: true,
-        opacity: isSwamp ? 0.94 : 0.88,
+        opacity: isMuddy ? 0.94 : isSwamp ? 0.93 : isIce ? 0.89 : 0.88,
         side: THREE.DoubleSide,
       });
 
@@ -2009,7 +2051,11 @@ export class ForestSceneEngine {
         const y = this.evaluator.getTerrainHeight(x, z) - 0.08;
         const rotY = rng() * Math.PI * 2;
         const leanMult =
-          localBiome.id === "swamp" || localBiome.id === "volcanic" ? 1.85 : 1.0;
+          localBiome.id === "swamp" ||
+          localBiome.id === "volcanic" ||
+          localBiome.id === "muddy"
+            ? 1.85
+            : 1.0;
         const leanX = (rng() - 0.5) * 0.045 * leanMult;
         const leanZ = (rng() - 0.5) * 0.045 * leanMult;
         const phase = rng() * Math.PI * 2;
@@ -2167,7 +2213,7 @@ export class ForestSceneEngine {
             ? 1.18
             : localBiome.id === "alpine" || localBiome.id === "redwood"
             ? 1.1
-            : localBiome.id === "swamp"
+            : localBiome.id === "swamp" || localBiome.id === "muddy"
             ? 0.88
             : 1.0;
         const rScale = (isTall ? 0.72 + rng() * 1.05 : 0.48 + rng() * 1.1) * biomeSizeBoost;
@@ -2194,7 +2240,7 @@ export class ForestSceneEngine {
           sy:
             rScale *
             (stoneType === "slate"
-              ? localBiome.id === "swamp"
+              ? localBiome.id === "swamp" || localBiome.id === "muddy"
                 ? 0.46 + rng() * 0.24
                 : 0.55 + rng() * 0.3
               : isTall

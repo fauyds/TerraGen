@@ -61,6 +61,7 @@ import {
   MATERIAL_STYLE_PRESETS,
   STONE_TYPE_LIST,
 } from "../data/biomes";
+import { isTauriRuntime, pickJsonProjectFile } from "../utils/fileIO";
 import {
   BiomeId,
   CameraPresetId,
@@ -589,37 +590,20 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                 </div>
               </div>
 
-              {/* 8 Universal Biome Presets */}
-              <div
-                className={`grid ${
-                  isSideDock ? "grid-cols-2" : "grid-cols-2 sm:grid-cols-4"
-                } gap-[4px]`}
-              >
+              {/* Universal Biome Presets (3×3 balanced grid for 9 biomes) */}
+              <div className="grid grid-cols-3 gap-[4px]">
                 {BIOME_LIST.map((biome, idx) => {
                   const isActive = selectedBiome.id === biome.id;
-                  const cornerClass = isSideDock
-                    ? idx === 0
+                  const cornerClass =
+                    idx === 0
                       ? "rounded-tl-[14px] rounded-tr-[4px] rounded-bl-[4px] rounded-br-[4px]"
-                      : idx === 1
+                      : idx === 2
                       ? "rounded-tr-[14px] rounded-tl-[4px] rounded-bl-[4px] rounded-br-[4px]"
                       : idx === 6
                       ? "rounded-bl-[14px] rounded-tl-[4px] rounded-tr-[4px] rounded-br-[4px]"
-                      : idx === 7
+                      : idx === 8
                       ? "rounded-br-[14px] rounded-tl-[4px] rounded-tr-[4px] rounded-bl-[4px]"
-                      : "rounded-[4px]"
-                    : idx === 0
-                    ? "rounded-tl-[14px] rounded-tr-[4px] rounded-bl-[4px] rounded-br-[4px]"
-                    : idx === 1
-                    ? "rounded-tl-[4px] rounded-tr-[14px] rounded-bl-[4px] rounded-br-[4px] sm:rounded-tr-[4px]"
-                    : idx === 3
-                    ? "rounded-[4px] sm:rounded-tr-[14px] sm:rounded-tl-[4px] sm:rounded-bl-[4px] sm:rounded-br-[4px]"
-                    : idx === 4
-                    ? "rounded-[4px] sm:rounded-bl-[14px] sm:rounded-tl-[4px] sm:rounded-tr-[4px] sm:rounded-br-[4px]"
-                    : idx === 6
-                    ? "rounded-tl-[4px] rounded-tr-[4px] rounded-bl-[14px] rounded-br-[4px] sm:rounded-bl-[4px]"
-                    : idx === 7
-                    ? "rounded-br-[14px] rounded-tl-[4px] rounded-tr-[4px] rounded-bl-[4px]"
-                    : "rounded-[4px]";
+                      : "rounded-[4px]";
 
                   return (
                       <button
@@ -924,14 +908,18 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                       {BIOME_PRESETS[state.drawnBiomeTarget].name}
                     </span>
                   </div>
-                  <div className="grid grid-cols-4 sm:grid-cols-8 gap-[4px]">
+                  <div className="grid grid-cols-3 gap-[4px]">
                     {BIOME_LIST.map((b, idx) => {
                       const active = state.drawnBiomeTarget === b.id;
                       const rad =
                         idx === 0
-                          ? "rounded-l-[12px] rounded-r-[4px]"
-                          : idx === 7
-                          ? "rounded-r-[12px] rounded-l-[4px]"
+                          ? "rounded-tl-[12px] rounded-tr-[4px] rounded-bl-[4px] rounded-br-[4px]"
+                          : idx === 2
+                          ? "rounded-tr-[12px] rounded-tl-[4px] rounded-bl-[4px] rounded-br-[4px]"
+                          : idx === 6
+                          ? "rounded-bl-[12px] rounded-tl-[4px] rounded-tr-[4px] rounded-br-[4px]"
+                          : idx === 8
+                          ? "rounded-br-[12px] rounded-tl-[4px] rounded-tr-[4px] rounded-bl-[4px]"
                           : "rounded-[4px]";
                       return (
                         <button
@@ -2740,7 +2728,19 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                   type="button"
                   title="Import .JSON"
                   aria-label="Import .JSON"
-                  onClick={() => jsonInputRef.current?.click()}
+                  onClick={() => {
+                    if (isTauriRuntime()) {
+                      void pickJsonProjectFile()
+                        .then((file) => {
+                          if (file) onImportProjectJson(file);
+                        })
+                        .catch((err) => {
+                          console.error("JSON import failed:", err);
+                        });
+                    } else {
+                      jsonInputRef.current?.click();
+                    }
+                  }}
                   style={{
                     backgroundColor: colors.buttonTertiarySubtle,
                     color: colors.buttonTertiaryText,
