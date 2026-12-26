@@ -1,4 +1,32 @@
-- name: Upload EXE artifact
+name: Build Windows EXE (Tauri)
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+jobs:
+  build-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build Tauri portable EXE
+        run: npx @tauri-apps/cli@2 build --no-bundle
+
+      - name: Upload EXE artifact
         uses: actions/upload-artifact@v4
         with:
           name: TerraGen3D-Windows
