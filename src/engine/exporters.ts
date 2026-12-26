@@ -1,0 +1,1015 @@
+import * as THREE from "three";
+import { GLTFExporter } from "three/addons/exporters/GLTFExporter.js";
+import { BiomeId } from "../types/world";
+import { CustomTextureOverrides, SharedTextureLibrary } from "./textures";
+
+export interface BiomeExportGroup {
+  biomeId: BiomeId;
+  biomeName: string;
+  useBasaltRocks: boolean;
+  snowFoliage: boolean;
+  poolKind: "mud" | "ice" | "quicksand" | "bog" | "magma";
+  terrainMeshes: THREE.Mesh[];
+  poolMesh: THREE.Mesh | null;
+  riverMeshes: THREE.Mesh[];
+  drawnWaterMeshes: THREE.Mesh[];
+  pineTrunk: THREE.InstancedMesh | null;
+  pineFoliage: THREE.InstancedMesh | null;
+  broadTrunk: THREE.InstancedMesh | null;
+  broadCanopy: THREE.InstancedMesh | null;
+  cacti: THREE.InstancedMesh | null;
+  stoneMeshes: THREE.InstancedMesh[];
+  lilypads: THREE.InstancedMesh | null;
+  lotusBlossoms: THREE.InstancedMesh | null;
+}
+
+export interface ExportScenePayload {
+  seed: number;
+  biomeGroups: BiomeExportGroup[];
+  textures: SharedTextureLibrary;
+  customOverrides: CustomTextureOverrides;
+}
+
+function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+async function canvasToUint8Array(
+  canvas: HTMLCanvasElement
+): Promise<Uint8Array> {
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob((b) => resolve(b), "image/png")
+  );
+  if (!blob) return new Uint8Array();
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+function cloneExportMaterial(
+  src: THREE.Material,
+  forceVertexColors = false
+): THREE.MeshStandardMaterial {
+  const std = src as THREE.MeshStandardMaterial;
+  const mat = new THREE.MeshStandardMaterial({
+    map: std.map ?? null,
+    emissiveMap: std.emissiveMap ?? null,
+    color: std.color ? std.color.clone() : new THREE.Color(0xffffff),
+    emissive: std.emissive ? std.emissive.clone() : new THREE.Color(0x000000),
+    emissiveIntensity: std.emissiveIntensity ?? 1,
+    roughness: std.roughness ?? 0.85,
+    metalness: std.metalness ?? 0.02,
+    alphaTest: std.alphaTest ?? 0,
+    transparent: std.transparent ?? false,
+    opacity: std.opacity ?? 1,
+    side: std.side ?? THREE.FrontSide,
+    vertexColors: forceVertexColors || Boolean(std.vertexColors),
+  });
+  return mat;
+}
+
+function bakeInstanceColorIntoGeometry(
+  geo: THREE.BufferGeometry,
+  color: THREE.Color
+): void {
+  const pos = geo.attributes.position;
+  if (!pos) return;
+  const count = pos.count;
+  const existing = geo.attributes.color as THREE.BufferAttribute | undefined;
+  if (existing) {
+    const arr = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      arr[i * 3] = existing.getX(i) * color.r;
+      arr[i * 3 + 1] = existing.getY(i) * color.g;
+      arr[i * 3 + 2] = existing.getZ(i) * color.b;
+    }
+    geo.setAttribute("color", new THREE.BufferAttribute(arr, 3));
+  } else {
+    const arr = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      arr[i * 3] = color.r;
+      arr[i * 3 + 1] = color.g;
+      arr[i * 3 + 2] = color.b;
+    }
+    geo.setAttribute("color", new THREE.BufferAttribute(arr, 3));
+  }
+}
+
+function expandInstancedMeshToGroup(
+  instMesh: THREE.InstancedMesh | null,
+  targetGroup: THREE.Group,
+  maxInstances = 220
+): void {
+  if (!instMesh || instMesh.count === 0) return;
+  const mat4 = new THREE.Matrix4();
+  const instColor = new THREE.Color();
+  const hasInstColor = Boolean(instMesh.instanceColor);
+  const count = Math.min(instMesh.count, maxInstances);
+  const sharedMat = cloneExportMaterial(
+    instMesh.material as THREE.Material,
+    hasInstColor
+  );
+
+  for (let i = 0; i < count; i++) {
+    instMesh.getMatrixAt(i, mat4);
+    const partGeo = instMesh.geometry.clone();
+    partGeo.applyMatrix4(mat4);
+    if (hasInstColor) {
+      instMesh.getColorAt(i, instColor);
+      bakeInstanceColorIntoGeometry(partGeo, instColor);
+    }
+    const partMesh = new THREE.Mesh(partGeo, sharedMat);
+    partMesh.name = `${instMesh.name}_${i}`;
+    targetGroup.add(partMesh);
+  }
+}
+
+function buildExportableSceneGroup(payload: ExportScenePayload): THREE.Group {
+  const root = new THREE.Group();
+  root.name = `Sylvan_Grove_Seed_${payload.seed}`;
+
+  payload.biomeGroups.forEach((bg) => {
+    const biomeGroup = new THREE.Group();
+    biomeGroup.name = `Biome_${bg.biomeName}`;
+
+    bg.terrainMeshes.forEach((tm) => {
+      const tGeo = tm.geometry.clone();
+      const tMat = cloneExportMaterial(tm.material as THREE.Material, false);
+      const tMesh = new THREE.Mesh(tGeo, tMat);
+      tMesh.name = tm.name || `${bg.biomeName}_Terrain`;
+      biomeGroup.add(tMesh);
+    });
+
+    if (bg.poolMesh) {
+      const pGeo = bg.poolMesh.geometry.clone();
+      const pMat = cloneExportMaterial(
+        bg.poolMesh.material as THREE.Material,
+        false
+      );
+      const pMesh = new THREE.Mesh(pGeo, pMat);
+      pMesh.name = bg.poolMesh.name || `${bg.biomeName}_Pools`;
+      biomeGroup.add(pMesh);
+    }
+
+    bg.riverMeshes.forEach((rm, idx) => {
+      const rGeo = rm.geometry.clone();
+      const rMat = cloneExportMaterial(rm.material as THREE.Material, false);
+      const rMesh = new THREE.Mesh(rGeo, rMat);
+      rMesh.name = rm.name || `${bg.biomeName}_River_${idx}`;
+      biomeGroup.add(rMesh);
+    });
+
+    bg.drawnWaterMeshes.forEach((wm, idx) => {
+      const wGeo = wm.geometry.clone();
+      const wMat = cloneExportMaterial(wm.material as THREE.Material, false);
+      const wMesh = new THREE.Mesh(wGeo, wMat);
+      wMesh.name = wm.name || `${bg.biomeName}_DrawnWater_${idx}`;
+      biomeGroup.add(wMesh);
+    });
+
+    expandInstancedMeshToGroup(bg.pineTrunk, biomeGroup, 200);
+    expandInstancedMeshToGroup(bg.pineFoliage, biomeGroup, 200);
+    expandInstancedMeshToGroup(bg.broadTrunk, biomeGroup, 200);
+    expandInstancedMeshToGroup(bg.broadCanopy, biomeGroup, 200);
+    expandInstancedMeshToGroup(bg.cacti, biomeGroup, 180);
+    bg.stoneMeshes.forEach((sm) => {
+      expandInstancedMeshToGroup(sm, biomeGroup, 180);
+    });
+    expandInstancedMeshToGroup(bg.lilypads, biomeGroup, 240);
+    expandInstancedMeshToGroup(bg.lotusBlossoms, biomeGroup, 160);
+
+    if (biomeGroup.children.length > 0) {
+      root.add(biomeGroup);
+    }
+  });
+
+  return root;
+}
+
+function disposeExportGroup(group: THREE.Group): void {
+  const mats = new Set<THREE.Material>();
+  group.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      if (obj.geometry) obj.geometry.dispose();
+      if (obj.material) {
+        if (Array.isArray(obj.material)) {
+          obj.material.forEach((m) => mats.add(m));
+        } else {
+          mats.add(obj.material);
+        }
+      }
+    }
+  });
+  mats.forEach((m) => m.dispose());
+}
+
+export function exportSceneGLB(payload: ExportScenePayload): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const expGroup = buildExportableSceneGroup(payload);
+    const exporter = new GLTFExporter();
+    exporter.parse(
+      expGroup,
+      (result) => {
+        disposeExportGroup(expGroup);
+        const blob = new Blob([result as ArrayBuffer], {
+          type: "model/gltf-binary",
+        });
+        const filename = `sylvan_grove_${payload.seed}.glb`;
+        downloadBlob(blob, filename);
+        resolve(filename);
+      },
+      (err) => {
+        disposeExportGroup(expGroup);
+        reject(err);
+      },
+      { binary: true }
+    );
+  });
+}
+
+// Binary FBX 7.4 Exporter with Biome Group Hierarchy & Embedded PNG Textures
+type FbxProp =
+  | { t: "C"; v: number }
+  | { t: "I"; v: number }
+  | { t: "L"; v: number }
+  | { t: "D"; v: number }
+  | { t: "S"; v: Uint8Array }
+  | { t: "R"; v: Uint8Array }
+  | { t: "d"; v: Float64Array }
+  | { t: "i"; v: Int32Array };
+
+interface FbxNode {
+  name: string;
+  props: FbxProp[];
+  children: FbxNode[];
+  _pLen?: number;
+  _size?: number;
+}
+
+export async function exportSceneFBX(
+  payload: ExportScenePayload
+): Promise<{ filename: string; meshCount: number }> {
+  const expGroup = buildExportableSceneGroup(payload);
+  const enc = new TextEncoder();
+
+  const propC = (v: number): FbxProp => ({ t: "C", v: v ? 1 : 0 });
+  const propI = (v: number): FbxProp => ({ t: "I", v: v | 0 });
+  const propL = (v: number): FbxProp => ({ t: "L", v: Math.trunc(v) });
+  const propD = (v: number): FbxProp => ({ t: "D", v: Number(v) });
+  const propS = (v: string): FbxProp => ({ t: "S", v: enc.encode(String(v)) });
+  const propR = (u8: Uint8Array): FbxProp => ({ t: "R", v: u8 });
+  const propDArr = (arr: Float64Array | number[]): FbxProp => ({
+    t: "d",
+    v: arr instanceof Float64Array ? arr : Float64Array.from(arr),
+  });
+  const propIArr = (arr: Int32Array | number[]): FbxProp => ({
+    t: "i",
+    v: arr instanceof Int32Array ? arr : Int32Array.from(arr),
+  });
+  const node = (
+    name: string,
+    props: FbxProp[] = [],
+    children: FbxNode[] = []
+  ): FbxNode => ({ name, props, children });
+  const p70 = (
+    pName: string,
+    t1: string,
+    t2: string,
+    flags: string,
+    ...vals: FbxProp[]
+  ) => node("P", [propS(pName), propS(t1), propS(t2), propS(flags), ...vals]);
+
+  const objectNodes: FbxNode[] = [];
+  const connNodes: FbxNode[] = [];
+  let idCounter = 100000;
+  let geoCount = 0;
+  let modelCount = 0;
+  let meshModelCount = 0;
+  let matCount = 0;
+  let texCount = 0;
+  let vidCount = 0;
+
+  const texCache = new Map<THREE.Texture, number>();
+  async function getOrCreateFbxTexture(
+    threeTex: THREE.Texture | null,
+    baseName: string
+  ): Promise<number | null> {
+    if (!threeTex || !threeTex.image) return null;
+    if (texCache.has(threeTex)) return texCache.get(threeTex)!;
+    const canvas = threeTex.image as HTMLCanvasElement;
+    if (typeof canvas.toBlob !== "function") return null;
+
+    const pngBytes = await canvasToUint8Array(canvas);
+    const fileName = `${baseName}.png`;
+    const vidId = idCounter++;
+    const texId = idCounter++;
+    vidCount++;
+    texCount++;
+
+    objectNodes.push(
+      node(
+        "Video",
+        [propL(vidId), propS(`${baseName}\x00\x01Video`), propS("Clip")],
+        [
+          node("Type", [propS("Clip")]),
+          node("Properties70", [], [
+            p70("Path", "KString", "XRefUrl", "", propS(fileName)),
+          ]),
+          node("UseMipMap", [propI(0)]),
+          node("Filename", [propS(fileName)]),
+          node("RelativeFilename", [propS(fileName)]),
+          node("Content", [propR(pngBytes)]),
+        ]
+      )
+    );
+
+    objectNodes.push(
+      node(
+        "Texture",
+        [propL(texId), propS(`${baseName}\x00\x01Texture`), propS("")],
+        [
+          node("Type", [propS("TextureVideoClip")]),
+          node("Version", [propI(202)]),
+          node("TextureName", [propS(`${baseName}\x00\x01Texture`)]),
+          node("Properties70", [], [
+            p70("UseMaterial", "bool", "", "", propI(1)),
+          ]),
+          node("Media", [propS(`${baseName}\x00\x01Video`)]),
+          node("FileName", [propS(fileName)]),
+          node("RelativeFilename", [propS(fileName)]),
+          node("ModelUVTranslation", [propD(0), propD(0)]),
+          node("ModelUVScaling", [propD(1), propD(1)]),
+          node("Texture_Alpha_Source", [propS("None")]),
+          node("Cropping", [propI(0), propI(0), propI(0), propI(0)]),
+        ]
+      )
+    );
+
+    connNodes.push(node("C", [propS("OO"), propL(vidId), propL(texId)]));
+    texCache.set(threeTex, texId);
+    return texId;
+  }
+
+  async function processMeshNode(mesh: THREE.Mesh, parentId: number) {
+    if (!mesh.geometry) return;
+    const geo = mesh.geometry;
+    const posAttr = geo.attributes.position;
+    if (!posAttr || posAttr.count < 3) return;
+
+    if (!geo.attributes.normal) geo.computeVertexNormals();
+    const normAttr = geo.attributes.normal;
+    const uvAttr = geo.attributes.uv;
+    const idxAttr = geo.index;
+
+    const vertCount = posAttr.count;
+    const verts = new Float64Array(vertCount * 3);
+    const normals = new Float64Array(vertCount * 3);
+    const uvs = new Float64Array(vertCount * 2);
+
+    for (let i = 0; i < vertCount; i++) {
+      verts[i * 3] = posAttr.getX(i);
+      verts[i * 3 + 1] = posAttr.getY(i);
+      verts[i * 3 + 2] = posAttr.getZ(i);
+      normals[i * 3] = normAttr.getX(i);
+      normals[i * 3 + 1] = normAttr.getY(i);
+      normals[i * 3 + 2] = normAttr.getZ(i);
+      if (uvAttr) {
+        uvs[i * 2] = uvAttr.getX(i);
+        uvs[i * 2 + 1] = uvAttr.getY(i);
+      }
+    }
+
+    const triIndexCount = idxAttr
+      ? Math.floor(idxAttr.count / 3) * 3
+      : Math.floor(vertCount / 3) * 3;
+    const polyVertIndices = new Int32Array(triIndexCount);
+    const uvIndices = new Int32Array(triIndexCount);
+
+    for (let i = 0; i < triIndexCount; i += 3) {
+      const i0 = idxAttr ? idxAttr.getX(i) : i;
+      const i1 = idxAttr ? idxAttr.getX(i + 1) : i + 1;
+      const i2 = idxAttr ? idxAttr.getX(i + 2) : i + 2;
+      polyVertIndices[i] = i0;
+      polyVertIndices[i + 1] = i1;
+      polyVertIndices[i + 2] = -(i2 + 1);
+      uvIndices[i] = i0;
+      uvIndices[i + 1] = i1;
+      uvIndices[i + 2] = i2;
+    }
+
+    const geoId = idCounter++;
+    const modelId = idCounter++;
+    const matId = idCounter++;
+    geoCount++;
+    modelCount++;
+    meshModelCount++;
+    matCount++;
+
+    const safeName = mesh.name || `Mesh_${meshModelCount}`;
+    const stdMat = mesh.material as THREE.MeshStandardMaterial;
+    const c = stdMat?.color ?? new THREE.Color(0xd9d9d9);
+    const e = stdMat?.emissive ?? new THREE.Color(0x000000);
+
+    objectNodes.push(
+      node(
+        "Geometry",
+        [propL(geoId), propS(`${safeName}\x00\x01Geometry`), propS("Mesh")],
+        [
+          node("Vertices", [propDArr(verts)]),
+          node("PolygonVertexIndex", [propIArr(polyVertIndices)]),
+          node("GeometryVersion", [propI(124)]),
+          node("LayerElementNormal", [propI(0)], [
+            node("Version", [propI(101)]),
+            node("Name", [propS("")]),
+            node("MappingInformationType", [propS("ByVertice")]),
+            node("ReferenceInformationType", [propS("Direct")]),
+            node("Normals", [propDArr(normals)]),
+          ]),
+          node("LayerElementUV", [propI(0)], [
+            node("Version", [propI(101)]),
+            node("Name", [propS("UVMap")]),
+            node("MappingInformationType", [propS("ByPolygonVertex")]),
+            node("ReferenceInformationType", [propS("IndexToDirect")]),
+            node("UV", [propDArr(uvs)]),
+            node("UVIndex", [propIArr(uvIndices)]),
+          ]),
+          node("LayerElementMaterial", [propI(0)], [
+            node("Version", [propI(101)]),
+            node("Name", [propS("")]),
+            node("MappingInformationType", [propS("AllSame")]),
+            node("ReferenceInformationType", [propS("IndexToDirect")]),
+            node("Materials", [propIArr([0])]),
+          ]),
+          node("Layer", [propI(0)], [
+            node("Version", [propI(100)]),
+            node("LayerElement", [], [
+              node("Type", [propS("LayerElementNormal")]),
+              node("TypedIndex", [propI(0)]),
+            ]),
+            node("LayerElement", [], [
+              node("Type", [propS("LayerElementUV")]),
+              node("TypedIndex", [propI(0)]),
+            ]),
+            node("LayerElement", [], [
+              node("Type", [propS("LayerElementMaterial")]),
+              node("TypedIndex", [propI(0)]),
+            ]),
+          ]),
+        ]
+      )
+    );
+
+    objectNodes.push(
+      node(
+        "Model",
+        [propL(modelId), propS(`${safeName}\x00\x01Model`), propS("Mesh")],
+        [
+          node("Version", [propI(232)]),
+          node("Properties70", [], [
+            p70(
+              "Lcl Translation",
+              "Lcl Translation",
+              "",
+              "A",
+              propD(0),
+              propD(0),
+              propD(0)
+            ),
+            p70(
+              "Lcl Rotation",
+              "Lcl Rotation",
+              "",
+              "A",
+              propD(0),
+              propD(0),
+              propD(0)
+            ),
+            p70(
+              "Lcl Scaling",
+              "Lcl Scaling",
+              "",
+              "A",
+              propD(1),
+              propD(1),
+              propD(1)
+            ),
+            p70("DefaultAttributeIndex", "int", "Integer", "", propI(0)),
+          ]),
+          node("Shading", [propC(1)]),
+          node("Culling", [propS("CullingOff")]),
+        ]
+      )
+    );
+
+    objectNodes.push(
+      node(
+        "Material",
+        [propL(matId), propS(`${safeName}_Mat\x00\x01Material`), propS("")],
+        [
+          node("Version", [propI(102)]),
+          node("ShadingModel", [propS("phong")]),
+          node("MultiLayer", [propI(0)]),
+          node("Properties70", [], [
+            p70(
+              "DiffuseColor",
+              "Color",
+              "",
+              "A",
+              propD(c.r),
+              propD(c.g),
+              propD(c.b)
+            ),
+            p70(
+              "EmissiveColor",
+              "Color",
+              "",
+              "A",
+              propD(e.r),
+              propD(e.g),
+              propD(e.b)
+            ),
+            p70(
+              "SpecularColor",
+              "Color",
+              "",
+              "A",
+              propD(0.1),
+              propD(0.1),
+              propD(0.1)
+            ),
+            p70("Shininess", "Number", "", "A", propD(8.0)),
+            p70("Opacity", "Number", "", "A", propD(1.0)),
+          ]),
+        ]
+      )
+    );
+
+    connNodes.push(node("C", [propS("OO"), propL(geoId), propL(modelId)]));
+    connNodes.push(node("C", [propS("OO"), propL(modelId), propL(parentId)]));
+    connNodes.push(node("C", [propS("OO"), propL(matId), propL(modelId)]));
+
+    if (stdMat && stdMat.map) {
+      const texId = await getOrCreateFbxTexture(
+        stdMat.map,
+        `${safeName.toLowerCase()}_albedo`
+      );
+      if (texId !== null) {
+        connNodes.push(
+          node("C", [
+            propS("OP"),
+            propL(texId),
+            propL(matId),
+            propS("DiffuseColor"),
+          ])
+        );
+      }
+    }
+    if (stdMat && stdMat.emissiveMap) {
+      const emTexId = await getOrCreateFbxTexture(
+        stdMat.emissiveMap,
+        `${safeName.toLowerCase()}_emissive`
+      );
+      if (emTexId !== null) {
+        connNodes.push(
+          node("C", [
+            propS("OP"),
+            propL(emTexId),
+            propL(matId),
+            propS("EmissiveColor"),
+          ])
+        );
+      }
+    }
+  }
+
+  for (const child of expGroup.children) {
+    if (child instanceof THREE.Group) {
+      const grpId = idCounter++;
+      modelCount++;
+      const grpName = child.name || `Biome_Group_${modelCount}`;
+      objectNodes.push(
+        node(
+          "Model",
+          [propL(grpId), propS(`${grpName}\x00\x01Model`), propS("Null")],
+          [
+            node("Version", [propI(232)]),
+            node("Properties70", [], [
+              p70(
+                "Lcl Translation",
+                "Lcl Translation",
+                "",
+                "A",
+                propD(0),
+                propD(0),
+                propD(0)
+              ),
+              p70(
+                "Lcl Rotation",
+                "Lcl Rotation",
+                "",
+                "A",
+                propD(0),
+                propD(0),
+                propD(0)
+              ),
+              p70(
+                "Lcl Scaling",
+                "Lcl Scaling",
+                "",
+                "A",
+                propD(1),
+                propD(1),
+                propD(1)
+              ),
+            ]),
+            node("Shading", [propC(1)]),
+            node("Culling", [propS("CullingOff")]),
+          ]
+        )
+      );
+      connNodes.push(node("C", [propS("OO"), propL(grpId), propL(0)]));
+
+      for (const sub of child.children) {
+        if (sub instanceof THREE.Mesh) {
+          await processMeshNode(sub, grpId);
+        }
+      }
+    } else if (child instanceof THREE.Mesh) {
+      await processMeshNode(child, 0);
+    }
+  }
+
+  const defChildren: FbxNode[] = [
+    node("Version", [propI(100)]),
+    node("Count", [
+      propI(1 + geoCount + modelCount + matCount + texCount + vidCount),
+    ]),
+    node("ObjectType", [propS("GlobalSettings")], [node("Count", [propI(1)])]),
+    node("ObjectType", [propS("Geometry")], [node("Count", [propI(geoCount)])]),
+    node("ObjectType", [propS("Model")], [node("Count", [propI(modelCount)])]),
+    node("ObjectType", [propS("Material")], [node("Count", [propI(matCount)])]),
+  ];
+  if (texCount > 0) {
+    defChildren.push(
+      node("ObjectType", [propS("Texture")], [node("Count", [propI(texCount)])])
+    );
+  }
+  if (vidCount > 0) {
+    defChildren.push(
+      node("ObjectType", [propS("Video")], [node("Count", [propI(vidCount)])])
+    );
+  }
+
+  const rootNodes: FbxNode[] = [
+    node("FBXHeaderExtension", [], [
+      node("FBXHeaderVersion", [propI(1003)]),
+      node("FBXVersion", [propI(7400)]),
+      node("Creator", [propS("Sylvan Grove 3D")]),
+    ]),
+    node("GlobalSettings", [], [
+      node("Version", [propI(1000)]),
+      node("Properties70", [], [
+        p70("UpAxis", "int", "Integer", "", propI(1)),
+        p70("UpAxisSign", "int", "Integer", "", propI(1)),
+        p70("FrontAxis", "int", "Integer", "", propI(2)),
+        p70("FrontAxisSign", "int", "Integer", "", propI(1)),
+        p70("CoordAxis", "int", "Integer", "", propI(0)),
+        p70("CoordAxisSign", "int", "Integer", "", propI(1)),
+        p70("OriginalUpAxis", "int", "Integer", "", propI(1)),
+        p70("OriginalUpAxisSign", "int", "Integer", "", propI(1)),
+        p70("UnitScaleFactor", "double", "Number", "", propD(100.0)),
+        p70("OriginalUnitScaleFactor", "double", "Number", "", propD(100.0)),
+      ]),
+    ]),
+    node("Documents", [], [
+      node("Count", [propI(1)]),
+      node("Document", [propL(1000), propS(""), propS("Scene")], [
+        node("Properties70", [], [
+          p70("SourceObject", "object", "", ""),
+          p70("ActiveAnimStackName", "KString", "", "", propS("")),
+        ]),
+        node("RootNode", [propL(0)]),
+      ]),
+    ]),
+    node("References", [], []),
+    node("Definitions", [], defChildren),
+    node("Objects", [], objectNodes),
+    node("Connections", [], connNodes),
+  ];
+
+  function calcPropSize(p: FbxProp): number {
+    switch (p.t) {
+      case "C":
+        return 2;
+      case "I":
+        return 5;
+      case "L":
+      case "D":
+        return 9;
+      case "S":
+      case "R":
+        return 5 + p.v.length;
+      case "d":
+        return 13 + p.v.length * 8;
+      case "i":
+        return 13 + p.v.length * 4;
+    }
+  }
+
+  function calcNodeSize(n: FbxNode): number {
+    let pLen = 0;
+    for (let i = 0; i < n.props.length; i++) pLen += calcPropSize(n.props[i]);
+    let cLen = 0;
+    for (let i = 0; i < n.children.length; i++) cLen += calcNodeSize(n.children[i]);
+    const needsNull = n.children.length > 0 || n.props.length === 0;
+    n._pLen = pLen;
+    n._size = 13 + n.name.length + pLen + cLen + (needsNull ? 13 : 0);
+    return n._size;
+  }
+
+  let bodySize = 0;
+  for (const rn of rootNodes) bodySize += calcNodeSize(rn);
+
+  const headerSize = 27;
+  const afterFooterId = headerSize + bodySize + 13 + 16;
+  const padLen = (16 - (afterFooterId % 16)) % 16;
+  const totalSize = afterFooterId + padLen + 4 + 4 + 120 + 16;
+
+  const buf = new ArrayBuffer(totalSize);
+  const u8 = new Uint8Array(buf);
+  const dv = new DataView(buf);
+
+  u8.set(enc.encode("Kaydara FBX Binary  \0"), 0);
+  u8[21] = 0x1a;
+  u8[22] = 0x00;
+  dv.setUint32(23, 7400, true);
+
+  let cursor = 27;
+
+  function writeProp(p: FbxProp) {
+    u8[cursor++] = p.t.charCodeAt(0);
+    switch (p.t) {
+      case "C":
+        u8[cursor++] = p.v ? 1 : 0;
+        break;
+      case "I":
+        dv.setInt32(cursor, p.v, true);
+        cursor += 4;
+        break;
+      case "L": {
+        const lo = p.v >>> 0;
+        const hi = Math.floor(p.v / 4294967296) >>> 0;
+        dv.setUint32(cursor, lo, true);
+        dv.setUint32(cursor + 4, hi, true);
+        cursor += 8;
+        break;
+      }
+      case "D":
+        dv.setFloat64(cursor, p.v, true);
+        cursor += 8;
+        break;
+      case "S":
+      case "R":
+        dv.setUint32(cursor, p.v.length, true);
+        cursor += 4;
+        u8.set(p.v, cursor);
+        cursor += p.v.length;
+        break;
+      case "d": {
+        const byteLen = p.v.length * 8;
+        dv.setUint32(cursor, p.v.length, true);
+        dv.setUint32(cursor + 4, 0, true);
+        dv.setUint32(cursor + 8, byteLen, true);
+        cursor += 12;
+        for (let i = 0; i < p.v.length; i++) {
+          dv.setFloat64(cursor, p.v[i], true);
+          cursor += 8;
+        }
+        break;
+      }
+      case "i": {
+        const byteLen = p.v.length * 4;
+        dv.setUint32(cursor, p.v.length, true);
+        dv.setUint32(cursor + 4, 0, true);
+        dv.setUint32(cursor + 8, byteLen, true);
+        cursor += 12;
+        for (let i = 0; i < p.v.length; i++) {
+          dv.setInt32(cursor, p.v[i], true);
+          cursor += 4;
+        }
+        break;
+      }
+    }
+  }
+
+  function writeNode(n: FbxNode) {
+    const endOffset = cursor + (n._size ?? 0);
+    dv.setUint32(cursor, endOffset, true);
+    dv.setUint32(cursor + 4, n.props.length, true);
+    dv.setUint32(cursor + 8, n._pLen ?? 0, true);
+    u8[cursor + 12] = n.name.length;
+    cursor += 13;
+    for (let i = 0; i < n.name.length; i++) u8[cursor++] = n.name.charCodeAt(i);
+    for (let i = 0; i < n.props.length; i++) writeProp(n.props[i]);
+    for (let i = 0; i < n.children.length; i++) writeNode(n.children[i]);
+    if (n.children.length > 0 || n.props.length === 0) cursor += 13;
+  }
+
+  for (const rn of rootNodes) writeNode(rn);
+  cursor += 13;
+
+  u8.set(
+    [
+      0xfa, 0xbc, 0xab, 0x09, 0xd0, 0xc8, 0xd4, 0x66, 0xb1, 0x76, 0xfb, 0x83,
+      0x1c, 0xf7, 0x26, 0x7e,
+    ],
+    cursor
+  );
+  cursor += 16 + padLen + 4;
+  dv.setUint32(cursor, 7400, true);
+  cursor += 4 + 120;
+  u8.set(
+    [
+      0xf8, 0x5a, 0x8c, 0x6a, 0xde, 0xf5, 0xd9, 0x7e, 0xec, 0xe9, 0x0c, 0xe3,
+      0x75, 0x8f, 0x29, 0x0b,
+    ],
+    cursor
+  );
+
+  disposeExportGroup(expGroup);
+  const filename = `sylvan_grove_${payload.seed}.fbx`;
+  downloadBlob(
+    new Blob([buf], { type: "application/octet-stream" }),
+    filename
+  );
+  return { filename, meshCount: meshModelCount };
+}
+
+// Pure-JS Uncompressed ZIP Builder (Store Method 0 + CRC32)
+const crcTable = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(bytes: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    c = crcTable[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+export async function exportSceneTexturesZip(
+  payload: ExportScenePayload
+): Promise<{ filename: string; count: number }> {
+  const entries: Array<{ name: string; data: Uint8Array }> = [];
+  const seenNames = new Set<string>();
+
+  const addTex = async (
+    name: string,
+    texOrCanvas: THREE.Texture | HTMLCanvasElement | null | undefined
+  ) => {
+    if (!texOrCanvas || seenNames.has(name)) return;
+    const c =
+      texOrCanvas instanceof THREE.Texture
+        ? (texOrCanvas.image as HTMLCanvasElement)
+        : texOrCanvas;
+    if (!c || typeof c.toBlob !== "function") return;
+    seenNames.add(name);
+    entries.push({ name, data: await canvasToUint8Array(c) });
+  };
+
+  // Export textures organized cleanly into per-biome folders
+  for (const bg of payload.biomeGroups) {
+    const dir = bg.biomeName.toLowerCase();
+
+    for (const tm of bg.terrainMeshes) {
+      const mat = tm.material as THREE.MeshStandardMaterial;
+      await addTex(`${dir}/${(tm.name || "zone").toLowerCase()}_albedo.png`, mat?.map);
+    }
+
+    if (bg.poolMesh) {
+      const pMat = bg.poolMesh.material as THREE.MeshStandardMaterial;
+      await addTex(`${dir}/${bg.poolKind}_pool_albedo.png`, pMat?.map);
+      if (pMat?.emissiveMap) {
+        await addTex(`${dir}/${bg.poolKind}_pool_emissive.png`, pMat.emissiveMap);
+      }
+    }
+
+    if (bg.riverMeshes.length > 0) {
+      const rMat = bg.riverMeshes[0].material as THREE.MeshStandardMaterial;
+      await addTex(`${dir}/river_water_albedo.png`, rMat?.map);
+    }
+
+    for (const wm of bg.drawnWaterMeshes) {
+      const wMat = wm.material as THREE.MeshStandardMaterial;
+      await addTex(`${dir}/${(wm.name || "drawn_surface").toLowerCase()}.png`, wMat?.map);
+    }
+
+    if (bg.pineTrunk || bg.broadTrunk) {
+      await addTex(`${dir}/bark.png`, payload.customOverrides.bark ?? payload.textures.bark);
+    }
+    if (bg.pineFoliage) {
+      const pineTex = bg.snowFoliage
+        ? payload.customOverrides.pine ?? payload.textures.snowPine
+        : payload.customOverrides.pine ?? payload.textures.pine;
+      await addTex(
+        `${dir}/${bg.snowFoliage ? "snow_pine_needles" : "pine_needles"}.png`,
+        pineTex
+      );
+    }
+    if (bg.broadCanopy) {
+      const broadTex = bg.snowFoliage
+        ? payload.customOverrides.broadleaf ?? payload.textures.snowBroadleaf
+        : payload.customOverrides.broadleaf ?? payload.textures.broadleaf;
+      await addTex(
+        `${dir}/${bg.snowFoliage ? "snow_broadleaf" : "broadleaf_canopy"}.png`,
+        broadTex
+      );
+    }
+    if (bg.cacti) {
+      await addTex(`${dir}/cactus.png`, payload.textures.cactus);
+    }
+    for (const sm of bg.stoneMeshes) {
+      const sMat = sm.material as THREE.MeshStandardMaterial;
+      await addTex(`${dir}/${(sm.name || "stone").toLowerCase()}.png`, sMat?.map);
+    }
+    if (bg.lilypads) {
+      await addTex(`${dir}/lilypad.png`, payload.textures.lilypad);
+    }
+    if (bg.lotusBlossoms) {
+      await addTex(`${dir}/lotus_blossom.png`, payload.textures.lotus);
+    }
+  }
+
+  if (payload.customOverrides.terrain) {
+    await addTex("shared/custom_ground_tile.png", payload.customOverrides.terrain);
+  }
+  if (payload.customOverrides.path) {
+    await addTex("shared/custom_path_tile.png", payload.customOverrides.path);
+  }
+
+  const localParts: Uint8Array[] = [];
+  const centralParts: Uint8Array[] = [];
+  let offset = 0;
+  const enc = new TextEncoder();
+
+  entries.forEach((e) => {
+    const nameBytes = enc.encode(e.name);
+    const crc = crc32(e.data);
+    const size = e.data.length;
+
+    const lh = new DataView(new ArrayBuffer(30 + nameBytes.length));
+    lh.setUint32(0, 0x04034b50, true);
+    lh.setUint16(4, 20, true);
+    lh.setUint32(14, crc, true);
+    lh.setUint32(18, size, true);
+    lh.setUint32(22, size, true);
+    lh.setUint16(26, nameBytes.length, true);
+    new Uint8Array(lh.buffer, 30).set(nameBytes);
+    localParts.push(new Uint8Array(lh.buffer), e.data);
+
+    const ch = new DataView(new ArrayBuffer(46 + nameBytes.length));
+    ch.setUint32(0, 0x02014b50, true);
+    ch.setUint16(4, 20, true);
+    ch.setUint16(6, 20, true);
+    ch.setUint32(16, crc, true);
+    ch.setUint32(20, size, true);
+    ch.setUint32(24, size, true);
+    ch.setUint16(28, nameBytes.length, true);
+    ch.setUint32(42, offset, true);
+    new Uint8Array(ch.buffer, 46).set(nameBytes);
+    centralParts.push(new Uint8Array(ch.buffer));
+
+    offset += 30 + nameBytes.length + size;
+  });
+
+  let centralSize = 0;
+  centralParts.forEach((p) => (centralSize += p.length));
+  const eocd = new DataView(new ArrayBuffer(22));
+  eocd.setUint32(0, 0x06054b50, true);
+  eocd.setUint16(8, entries.length, true);
+  eocd.setUint16(10, entries.length, true);
+  eocd.setUint32(12, centralSize, true);
+  eocd.setUint32(16, offset, true);
+
+  const blobParts: BlobPart[] = [
+    ...localParts.map((u) => u.buffer as ArrayBuffer),
+    ...centralParts.map((u) => u.buffer as ArrayBuffer),
+    eocd.buffer,
+  ];
+  const zipBlob = new Blob(blobParts, { type: "application/zip" });
+  const filename = `sylvan_grove_textures_${payload.seed}.zip`;
+  downloadBlob(zipBlob, filename);
+  return { filename, count: entries.length };
+}

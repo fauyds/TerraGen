@@ -1,0 +1,3648 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sylvan Grove 3D — Interactive Forest Generator</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/exporters/GLTFExporter.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      background: #0d1610;
+      color: #f4f7f2;
+      user-select: none;
+    }
+    #canvas-container {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      outline: none;
+    }
+    .glass-panel {
+      background: rgba(16, 22, 16, 0.78);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+    }
+    .hud-scroll::-webkit-scrollbar {
+      width: 5px;
+    }
+    .hud-scroll::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .hud-scroll::-webkit-scrollbar-thumb {
+      background: rgba(163, 230, 53, 0.3);
+      border-radius: 999px;
+    }
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 5px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.15);
+      outline: none;
+      cursor: pointer;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #a3e635;
+      border: 2px solid #162214;
+      box-shadow: 0 0 8px rgba(163, 230, 53, 0.55);
+      transition: transform 0.15s ease;
+    }
+    input[type="range"]::-webkit-slider-thumb:hover {
+      transform: scale(1.15);
+    }
+    .pill-btn {
+      transition: all 0.16s ease;
+    }
+    .pill-btn.active {
+      background: rgba(163, 230, 53, 0.22);
+      border-color: rgba(163, 230, 53, 0.7);
+      color: #d9f99d;
+    }
+    .click-map-cursor {
+      cursor: crosshair !important;
+    }
+  </style>
+</head>
+<body>
+  <!-- 3D Viewport -->
+  <div id="canvas-container"></div>
+
+  <!-- Top-Left Title & Camera Bar -->
+  <div class="fixed top-3 left-3 z-20 flex flex-col gap-2 max-w-[calc(100vw-24px)] pointer-events-none">
+    <div class="glass-panel rounded-2xl px-3.5 py-2 flex flex-wrap items-center gap-2.5 pointer-events-auto">
+      <div class="flex items-center gap-2 pr-1">
+        <span class="w-2.5 h-2.5 rounded-full bg-lime-400 shadow-[0_0_10px_#a3e635]"></span>
+        <div class="leading-tight">
+          <div class="text-xs font-semibold tracking-wide text-white">Sylvan Grove 3D</div>
+          <div id="seed-readout" class="text-[10px] text-white/55">Seed #1042</div>
+        </div>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <button data-cam="overview" class="cam-btn pill-btn active text-[11px] font-medium px-2.5 py-1 rounded-xl border border-white/10 bg-white/5 hover:bg-white/10">Overview</button>
+        <button data-cam="clearing" class="cam-btn pill-btn text-[11px] font-medium px-2.5 py-1 rounded-xl border border-white/10 bg-white/5 hover:bg-white/10">Clearing</button>
+        <button data-cam="canopy" class="cam-btn pill-btn text-[11px] font-medium px-2.5 py-1 rounded-xl border border-white/10 bg-white/5 hover:bg-white/10">Canopy</button>
+      </div>
+    </div>
+    <div id="hint-banner" class="glass-panel rounded-xl px-3 py-1.5 text-[10px] text-white/70 w-fit pointer-events-auto">
+      Drag to orbit &middot; Scroll to zoom &middot; Right-drag to pan
+    </div>
+  </div>
+
+  <!-- Mobile Toggle Button for Control Panel -->
+  <button id="toggle-hud-btn" class="fixed top-3 right-3 z-30 md:hidden glass-panel rounded-xl px-3 py-2 text-xs font-medium text-lime-300">
+    Controls
+  </button>
+
+  <!-- Right Control Panel -->
+  <aside id="hud-panel" class="fixed top-3 right-3 bottom-3 z-20 w-[300px] sm:w-[320px] max-w-[calc(100vw-24px)] glass-panel rounded-2xl p-3.5 flex flex-col gap-3 overflow-y-auto hud-scroll transition-transform duration-200 translate-x-0">
+    <!-- Lighting & Atmosphere -->
+    <section class="flex flex-col gap-2.5">
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-semibold text-white/90">Lighting &amp; Atmosphere</span>
+        <button id="pollen-toggle" class="pill-btn active text-[10px] font-medium px-2 py-0.5 rounded-lg border border-white/10 bg-white/5">Pollen</button>
+      </div>
+
+      <div class="grid grid-cols-3 gap-1.5">
+        <button data-light="golden" class="light-btn pill-btn active text-[11px] font-medium py-1.5 rounded-xl border border-white/10 bg-white/5 hover:bg-white/10">Golden Hour</button>
+        <button data-light="misty" class="light-btn pill-btn text-[11px] font-medium py-1.5 rounded-xl border border-white/10 bg-white/5 hover:bg-white/10">Misty Morn</button>
+        <button data-light="dusk" class="light-btn pill-btn text-[11px] font-medium py-1.5 rounded-xl border border-white/10 bg-white/5 hover:bg-white/10">Dusk</button>
+      </div>
+
+      <div>
+        <div class="flex justify-between text-xs mb-1">
+          <span class="text-white/80">Tree Density</span>
+          <span id="density-val" class="text-lime-300 font-medium">65%</span>
+        </div>
+        <input id="density-slider" type="range" min="10" max="100" step="1" value="65" />
+      </div>
+
+      <div>
+        <div class="flex justify-between text-xs mb-1">
+          <span class="text-white/80">Wind Strength</span>
+          <span id="wind-val" class="text-lime-300 font-medium">45%</span>
+        </div>
+        <input id="wind-slider" type="range" min="0" max="100" step="1" value="45" />
+      </div>
+    </section>
+
+    <!-- Tree Parameters -->
+    <section class="flex flex-col gap-2.5 border-t border-white/10 pt-3">
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-semibold text-white/90">Tree Parameters</span>
+        <span class="text-[10px] text-emerald-200/60">Conifer &amp; Broadleaf</span>
+      </div>
+
+      <div>
+        <div class="flex justify-between text-xs mb-1">
+          <span class="text-white/80">Pine / Broadleaf Mix</span>
+          <span id="pine-ratio-val" class="text-lime-300 font-medium">56% Pine</span>
+        </div>
+        <input id="pine-ratio-slider" type="range" min="0" max="100" step="1" value="56" />
+      </div>
+
+      <div>
+        <div class="flex justify-between text-xs mb-1">
+          <span class="text-white/80">Tree Height</span>
+          <span id="tree-height-val" class="text-lime-300 font-medium">1.00&times;</span>
+        </div>
+        <input id="tree-height-slider" type="range" min="0.50" max="1.80" step="0.05" value="1.00" />
+      </div>
+
+      <div>
+        <div class="flex justify-between text-xs mb-1">
+          <span class="text-white/80">Canopy Spread</span>
+          <span id="canopy-spread-val" class="text-lime-300 font-medium">1.00&times;</span>
+        </div>
+        <input id="canopy-spread-slider" type="range" min="0.50" max="1.75" step="0.05" value="1.00" />
+      </div>
+
+      <div>
+        <div class="flex justify-between text-xs mb-1">
+          <span class="text-white/80">Trunk Thickness</span>
+          <span id="trunk-thick-val" class="text-lime-300 font-medium">1.00&times;</span>
+        </div>
+        <input id="trunk-thick-slider" type="range" min="0.50" max="1.80" step="0.05" value="1.00" />
+      </div>
+
+      <div>
+        <div class="flex justify-between text-xs mb-1">
+          <span class="text-white/80">Foliage Fullness</span>
+          <span id="foliage-full-val" class="text-lime-300 font-medium">100%</span>
+        </div>
+        <input id="foliage-full-slider" type="range" min="40" max="150" step="5" value="100" />
+      </div>
+
+      <div>
+        <div class="flex justify-between text-xs mb-1">
+          <span class="text-white/80">Tree Spacing</span>
+          <span id="tree-spacing-val" class="text-lime-300 font-medium">1.00&times;</span>
+        </div>
+        <input id="tree-spacing-slider" type="range" min="0.60" max="1.80" step="0.05" value="1.00" />
+      </div>
+    </section>
+
+    <!-- Terrain & Mud Puddles -->
+    <section class="flex flex-col gap-2.5 border-t border-white/10 pt-3">
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-semibold text-white/90">Terrain &amp; Mud Puddles</span>
+        <span class="text-[10px] text-emerald-200/60">Unbaked Albedo</span>
+      </div>
+
+      <div>
+        <div class="flex justify-between text-xs mb-1">
+          <span class="text-white/80">Terrain Relief</span>
+          <span id="relief-val" class="text-lime-300 font-medium">100%</span>
+        </div>
+        <input id="relief-slider" type="range" min="0" max="200" step="5" value="100" />
+      </div>
+
+      <div>
+        <div class="flex justify-between text-xs mb-1">
+          <span class="text-white/80">Ground Detail</span>
+          <span id="detail-val" class="text-lime-300 font-medium">50%</span>
+        </div>
+        <input id="detail-slider" type="range" min="0" max="100" step="5" value="50" />
+      </div>
+
+      <div>
+        <div class="flex justify-between text-xs mb-1">
+          <span class="text-white/80">Path Count</span>
+          <span id="path-count-val" class="text-lime-300 font-medium">2 Paths</span>
+        </div>
+        <input id="path-count-slider" type="range" min="0" max="5" step="1" value="2" />
+      </div>
+
+      <div>
+        <div class="flex justify-between text-xs mb-1">
+          <span class="text-white/80">Path Width</span>
+          <span id="path-val" class="text-lime-300 font-medium">3.1m</span>
+        </div>
+        <input id="path-slider" type="range" min="1.2" max="6.0" step="0.1" value="3.1" />
+      </div>
+
+      <div>
+        <div class="flex justify-between text-xs mb-1">
+          <span class="text-white/80">Mud Puddles</span>
+          <span id="mud-val" class="text-lime-300 font-medium">35%</span>
+        </div>
+        <input id="mud-slider" type="range" min="0" max="100" step="1" value="35" />
+      </div>
+
+      <div>
+        <div class="flex justify-between text-xs mb-1">
+          <span class="text-white/80">Puddle Depth</span>
+          <span id="depth-val" class="text-lime-300 font-medium">0.65m</span>
+        </div>
+        <input id="depth-slider" type="range" min="0.05" max="12.00" step="0.05" value="0.65" />
+      </div>
+
+      <div>
+        <div class="flex justify-between text-xs mb-1">
+          <span class="text-white/80">Crater Radius</span>
+          <span id="crater-val" class="text-lime-300 font-medium">1.00&times;</span>
+        </div>
+        <input id="crater-slider" type="range" min="0.45" max="12.00" step="0.05" value="1.00" />
+      </div>
+
+      <div>
+        <div class="flex justify-between text-xs mb-1">
+          <span class="text-white/80">Subdivide Mud</span>
+          <span id="mud-subdiv-val" class="text-lime-300 font-medium">2&times; (8&times;8)</span>
+        </div>
+        <input id="mud-subdiv-slider" type="range" min="1" max="32" step="1" value="2" />
+        <div class="grid grid-cols-6 gap-1 mt-1.5">
+          <button data-subdiv="1" class="subdiv-btn pill-btn text-[10px] py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10">1&times;</button>
+          <button data-subdiv="2" class="subdiv-btn pill-btn active text-[10px] py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10">2&times;</button>
+          <button data-subdiv="4" class="subdiv-btn pill-btn text-[10px] py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10">4&times;</button>
+          <button data-subdiv="8" class="subdiv-btn pill-btn text-[10px] py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10">8&times;</button>
+          <button data-subdiv="16" class="subdiv-btn pill-btn text-[10px] py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10">16&times;</button>
+          <button data-subdiv="32" class="subdiv-btn pill-btn text-[10px] py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10">32&times;</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="flex justify-between items-center text-xs mb-1">
+          <span class="text-white/80">Puddle Location</span>
+          <span id="puddle-mode-hint" class="text-[10px] text-white/55">Auto clearings</span>
+        </div>
+        <div class="grid grid-cols-3 gap-1.5">
+          <button data-pmode="auto" class="pmode-btn pill-btn active text-[11px] py-1.5 rounded-xl border border-white/10 bg-white/5 hover:bg-white/10">Auto</button>
+          <button data-pmode="meadow" class="pmode-btn pill-btn text-[11px] py-1.5 rounded-xl border border-white/10 bg-white/5 hover:bg-white/10">Meadow</button>
+          <button data-pmode="custom" class="pmode-btn pill-btn text-[11px] py-1.5 rounded-xl border border-white/10 bg-white/5 hover:bg-white/10">Click Map</button>
+        </div>
+        <button id="clear-puddles-btn" class="hidden mt-1.5 w-full text-[11px] py-1 rounded-xl border border-amber-400/30 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20">
+          Clear Custom Puddles
+        </button>
+      </div>
+
+      <button id="regen-btn" class="w-full py-2 rounded-xl font-semibold text-xs text-stone-950 bg-lime-400 hover:bg-lime-300 active:scale-[0.99] transition shadow-lg shadow-lime-500/20">
+        &#x21bb; Regenerate Forest
+      </button>
+    </section>
+
+    <!-- AI Texture Studio (Gemini API) -->
+    <section class="flex flex-col gap-2 border-t border-white/10 pt-3">
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-semibold text-white/90">AI Texture Studio</span>
+        <span class="text-[10px] text-lime-300/80">Gemini API</span>
+      </div>
+
+      <input id="ai-api-key" type="password" placeholder="Optional Gemini API Key (auto in Canvas)" class="w-full text-[11px] px-2.5 py-1.5 rounded-xl bg-black/35 border border-white/10 text-white placeholder-white/40 focus:outline-none focus:border-lime-400/60" />
+
+      <select id="ai-target-select" class="w-full text-xs px-2.5 py-1.5 rounded-xl bg-black/45 border border-white/10 text-white focus:outline-none focus:border-lime-400/60">
+        <option value="terrain">Terrain Grass (Seamless Tile)</option>
+        <option value="path">Footpath Surface (Seamless Tile)</option>
+        <option value="mud">Mud Puddles (Seamless Tile)</option>
+        <option value="bark">Tree Bark</option>
+        <option value="pine">Pine Needles</option>
+        <option value="broadleaf">Broadleaf Canopy</option>
+        <option value="rock">Forest Rocks</option>
+      </select>
+
+      <textarea id="ai-prompt-input" rows="2" placeholder="Describe surface material (e.g., lush mossy woodland clover, wet volcanic basalt)..." class="w-full text-[11px] px-2.5 py-1.5 rounded-xl bg-black/35 border border-white/10 text-white placeholder-white/40 resize-none focus:outline-none focus:border-lime-400/60"></textarea>
+
+      <div class="grid grid-cols-4 gap-1">
+        <button data-preset="autumn" class="ai-preset-btn text-[10px] py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-amber-200">Autumn</button>
+        <button data-preset="moss" class="ai-preset-btn text-[10px] py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-emerald-200">Deep Moss</button>
+        <button data-preset="frost" class="ai-preset-btn text-[10px] py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-sky-200">Frost</button>
+        <button data-preset="volcanic" class="ai-preset-btn text-[10px] py-1 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-orange-200">Volcanic</button>
+      </div>
+
+      <div>
+        <div class="flex justify-between text-xs mb-1">
+          <span class="text-white/80">Ground Tiling</span>
+          <span id="ground-tiling-val" class="text-lime-300 font-medium">12&times;</span>
+        </div>
+        <input id="ground-tiling-slider" type="range" min="2" max="32" step="1" value="12" />
+      </div>
+
+      <div class="grid grid-cols-3 gap-1.5">
+        <button id="ai-generate-btn" class="col-span-2 py-1.5 rounded-xl text-xs font-semibold bg-emerald-500/85 hover:bg-emerald-400 text-stone-950 transition">
+          Generate Texture
+        </button>
+        <button id="ai-reset-btn" class="py-1.5 rounded-xl text-xs font-medium border border-white/15 bg-white/5 hover:bg-white/10 text-white/85">
+          Reset
+        </button>
+      </div>
+      <div id="ai-status" class="text-[10px] text-white/60 min-h-[14px]"></div>
+    </section>
+
+    <!-- Export 3D Assets -->
+    <section class="flex flex-col gap-2 border-t border-white/10 pt-3 pb-1">
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-semibold text-white/90">Export 3D Assets</span>
+        <span class="text-[10px] text-white/55">Mesh + Textures</span>
+      </div>
+      <div class="grid grid-cols-3 gap-1.5">
+        <button id="export-glb-btn" class="py-1.5 rounded-xl text-[11px] font-medium border border-white/15 bg-white/5 hover:bg-white/15">Export .GLB</button>
+        <button id="export-fbx-btn" class="py-1.5 rounded-xl text-[11px] font-medium border border-white/15 bg-white/5 hover:bg-white/15">Export .FBX</button>
+        <button id="export-zip-btn" class="py-1.5 rounded-xl text-[11px] font-medium border border-white/15 bg-white/5 hover:bg-white/15">Textures .ZIP</button>
+      </div>
+    </section>
+  </aside>
+
+  <!-- Toast Message Box (replaces alert/confirm) -->
+  <div id="toast-box" class="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 glass-panel rounded-xl px-4 py-2 text-xs font-medium text-lime-200 opacity-0 pointer-events-none transition-opacity duration-200"></div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      // -----------------------------------------------------------------------
+      // 1. Constants, Lighting Configs & Application State
+      // -----------------------------------------------------------------------
+      const TERRAIN_SIZE = 96;
+      const TERRAIN_SEGS = 148;
+      const MUD_WATER_MARGIN = 0.08;
+      const apiKey = ""; // Injected automatically by Canvas runtime if empty
+
+      const state = {
+        seed: 1042,
+        lighting: "golden",
+        density: 65,
+        wind: 45,
+        pollenEnabled: true,
+        pineRatio: 0.56,
+        treeHeightScale: 1.0,
+        canopySpread: 1.0,
+        trunkThickness: 1.0,
+        foliageDensity: 1.0,
+        treeSpacing: 1.0,
+        terrainRelief: 1.0,
+        groundDetail: 0.5,
+        pathCount: 2,
+        pathWidth: 3.1,
+        mudCoverage: 0.35,
+        puddleDepth: 0.65,
+        craterRadiusScale: 1.0,
+        mudSubdiv: 2,
+        puddleMode: "auto", // "auto" | "meadow" | "custom"
+        customPuddles: [],
+        groundTiling: 12
+      };
+
+      const LIGHTING_CONFIGS = {
+        golden: {
+          skyTop: 0x3b6088,
+          skyHorizon: 0xf4a867,
+          fogColor: 0xdca06f,
+          fogDensity: 0.0085,
+          sunColor: 0xffd29d,
+          sunIntensity: 1.65,
+          sunPos: [38, 28, 22],
+          hemiSky: 0xffe4bd,
+          hemiGround: 0x3e4b2b,
+          hemiIntensity: 0.72,
+          ambientColor: 0x564838,
+          ambientIntensity: 0.32,
+          particleColor: 0xfff3b0
+        },
+        misty: {
+          skyTop: 0x6f94aa,
+          skyHorizon: 0xd6e6ea,
+          fogColor: 0xcbe0e4,
+          fogDensity: 0.0135,
+          sunColor: 0xfff8ee,
+          sunIntensity: 1.15,
+          sunPos: [-26, 36, 28],
+          hemiSky: 0xdaf0f7,
+          hemiGround: 0x455844,
+          hemiIntensity: 0.92,
+          ambientColor: 0x5c6e70,
+          ambientIntensity: 0.36,
+          particleColor: 0xe6f9ff
+        },
+        dusk: {
+          skyTop: 0x161d36,
+          skyHorizon: 0x7a4864,
+          fogColor: 0x332c45,
+          fogDensity: 0.0115,
+          sunColor: 0xff8e6e,
+          sunIntensity: 0.95,
+          sunPos: [-42, 14, -20],
+          hemiSky: 0x737da8,
+          hemiGround: 0x202724,
+          hemiIntensity: 0.55,
+          ambientColor: 0x292d45,
+          ambientIntensity: 0.42,
+          particleColor: 0xbef264
+        }
+      };
+
+      const AI_TARGET_PROMPTS = {
+        terrain: "Top-down orthographic seamless tileable forest floor grass, clover, and moss texture, natural green woodland ground, even flat diffuse lighting, zero shadows, PBR albedo map",
+        path: "Top-down orthographic seamless tileable compacted woodland dirt footpath with fine pebbles and dry soil, even flat diffuse lighting, zero shadows, PBR albedo map",
+        mud: "Top-down orthographic seamless tileable wet dark forest mud with organic silt swirls and fine grit, even flat diffuse lighting, zero shadows, PBR albedo map",
+        bark: "Seamless tileable vertical rough pine and oak tree bark texture with organic furrows and subtle moss, even flat diffuse lighting, zero shadows, PBR albedo map",
+        pine: "Seamless dense evergreen pine needle foliage texture, rich deep forest green needles, even flat diffuse lighting, zero shadows, PBR albedo map",
+        broadleaf: "Seamless lush woodland broadleaf tree leaves texture, rich natural green foliage with veins, even flat diffuse lighting, zero shadows, PBR albedo map",
+        rock: "Seamless tileable weathered forest granite rock texture with subtle moss patches and mineral grain, even flat diffuse lighting, zero shadows, PBR albedo map"
+      };
+
+      const AI_STYLE_PRESETS = {
+        autumn: "warm autumn forest palette, golden amber, russet leaves, rich earthy brown tones",
+        moss: "lush ancient deep emerald moss, velvety damp woodland undergrowth, rich organic greens",
+        frost: "crisp early winter frost, dusted pale snow crystals, cool muted slate and evergreen tones",
+        volcanic: "dark volcanic basalt, charcoal mineral ash, weathered obsidian and mossy crevices"
+      };
+
+      // -----------------------------------------------------------------------
+      // 2. Toast Utility & Deterministic PRNG / Noise Math
+      // -----------------------------------------------------------------------
+      let toastTimer = null;
+      function showToast(msg, duration = 2600) {
+        const el = document.getElementById("toast-box");
+        el.textContent = msg;
+        el.style.opacity = "1";
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          el.style.opacity = "0";
+        }, duration);
+      }
+
+      function mulberry32(seed) {
+        let a = seed >>> 0;
+        return function () {
+          a |= 0;
+          a = (a + 0x6d2b79f5) | 0;
+          let t = Math.imul(a ^ (a >>> 15), 1 | a);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      function hash2D(ix, iz, seed) {
+        let h = Math.imul(ix, 374761393) + Math.imul(iz, 668265263) + Math.imul(seed, 1442695041);
+        h = (h ^ (h >>> 13)) | 0;
+        h = Math.imul(h, 1274126177);
+        return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+      }
+
+      function smoothstep(t) {
+        const c = Math.max(0, Math.min(1, t));
+        return c * c * (3 - 2 * c);
+      }
+
+      function valueNoise2D(x, z, seed) {
+        const ix = Math.floor(x);
+        const iz = Math.floor(z);
+        const fx = smoothstep(x - ix);
+        const fz = smoothstep(z - iz);
+        const n00 = hash2D(ix, iz, seed);
+        const n10 = hash2D(ix + 1, iz, seed);
+        const n01 = hash2D(ix, iz + 1, seed);
+        const n11 = hash2D(ix + 1, iz + 1, seed);
+        const nx0 = n00 + (n10 - n00) * fx;
+        const nx1 = n01 + (n11 - n01) * fx;
+        return nx0 + (nx1 - nx0) * fz;
+      }
+
+      function fbm2D(x, z, seed, octaves = 4) {
+        let val = 0;
+        let amp = 0.5;
+        let freq = 1.0;
+        let norm = 0;
+        for (let i = 0; i < octaves; i++) {
+          val += (valueNoise2D(x * freq, z * freq, seed + i * 97) * 2 - 1) * amp;
+          norm += amp;
+          amp *= 0.5;
+          freq *= 2.02;
+        }
+        return val / norm;
+      }
+
+      function periodicValueNoise(u, v, periodX, periodY, seed) {
+        const x = ((u % 1) + 1) % 1 * periodX;
+        const y = ((v % 1) + 1) % 1 * periodY;
+        const x0 = Math.floor(x) % periodX;
+        const y0 = Math.floor(y) % periodY;
+        const x1 = (x0 + 1) % periodX;
+        const y1 = (y0 + 1) % periodY;
+        const fx = smoothstep(x - Math.floor(x));
+        const fy = smoothstep(y - Math.floor(y));
+        const n00 = hash2D(x0, y0, seed);
+        const n10 = hash2D(x1, y0, seed);
+        const n01 = hash2D(x0, y1, seed);
+        const n11 = hash2D(x1, y1, seed);
+        const nx0 = n00 + (n10 - n00) * fx;
+        const nx1 = n01 + (n11 - n01) * fx;
+        return nx0 + (nx1 - nx0) * fy;
+      }
+
+      function tileableFbm(u, v, px, py, seed, octaves = 4) {
+        let val = 0;
+        let amp = 0.5;
+        let norm = 0;
+        let curX = px;
+        let curY = py;
+        for (let i = 0; i < octaves; i++) {
+          val += periodicValueNoise(u, v, curX, curY, seed + i * 131) * amp;
+          norm += amp;
+          amp *= 0.5;
+          curX *= 2;
+          curY *= 2;
+        }
+        return val / norm;
+      }
+
+      // -----------------------------------------------------------------------
+      // 3. Terrain Heightfield, Strictly In-Bounds Puddles & Smooth Path Routing
+      // -----------------------------------------------------------------------
+      let cachedPuddleKey = "";
+      let cachedPuddleSites = [];
+
+      function getBaseTerrainHeight(x, z) {
+        const relief = state.terrainRelief;
+        const detail = state.groundDetail;
+        const broad = fbm2D(x * 0.028, z * 0.028, state.seed + 17, 4) * 3.1 * relief;
+        const micro = fbm2D(x * 0.14, z * 0.14, state.seed + 83, 3) * 0.52 * detail * relief;
+        const distCenter = Math.hypot(x, z);
+        const bowl = Math.max(0, (distCenter - 16) * 0.032) * relief;
+        return broad + micro + bowl;
+      }
+
+      function getMinCraterRimHeight(cx, cz, craterR) {
+        let minH = getBaseTerrainHeight(cx, cz);
+        const samples = 24;
+        for (let i = 0; i < samples; i++) {
+          const ang = (i / samples) * Math.PI * 2;
+          const rx = cx + Math.cos(ang) * craterR;
+          const rz = cz + Math.sin(ang) * craterR;
+          const h = getBaseTerrainHeight(rx, rz);
+          if (h < minH) minH = h;
+          const hInner = getBaseTerrainHeight(cx + Math.cos(ang) * craterR * 0.72, cz + Math.sin(ang) * craterR * 0.72);
+          if (hInner < minH) minH = hInner;
+        }
+        return minH;
+      }
+
+      function getMudPuddleSites() {
+        const customSig = state.customPuddles.map((p) => `${p.x.toFixed(2)},${p.z.toFixed(2)}`).join("|");
+        const key = `${state.seed}|${state.mudCoverage}|${state.puddleDepth}|${state.craterRadiusScale}|${state.puddleMode}|${state.terrainRelief}|${state.groundDetail}|${customSig}`;
+        if (key === cachedPuddleKey) return cachedPuddleSites;
+
+        const sites = [];
+        const halfWorld = TERRAIN_SIZE * 0.5;
+        const maxCraterR = Math.min(halfWorld - 4.5, 18.0);
+
+        const pushValidatedSite = (rawX, rawZ, baseHalfSide) => {
+          const desiredCraterR = baseHalfSide * 1.56 * state.craterRadiusScale;
+          const craterR = Math.max(1.1, Math.min(maxCraterR, desiredCraterR));
+          // Keep flat 1:1 square strictly inside circular crater bowl (halfSide * sqrt(2) < craterR)
+          const halfSide = Math.min(craterR / 1.56, halfWorld - 3.5);
+          const margin = Math.max(craterR + 1.2, halfSide + 1.5);
+          const clampLimit = Math.max(0.5, halfWorld - margin);
+          const cx = Math.max(-clampLimit, Math.min(clampLimit, rawX));
+          const cz = Math.max(-clampLimit, Math.min(clampLimit, rawZ));
+
+          // Avoid overlapping existing puddles
+          for (let i = 0; i < sites.length; i++) {
+            const s = sites[i];
+            const minDist = s.craterR + craterR + 1.4;
+            if (Math.hypot(cx - s.x, cz - s.z) < minDist) return false;
+          }
+
+          const minRimH = getMinCraterRimHeight(cx, cz, craterR);
+          const centerBaseH = getBaseTerrainHeight(cx, cz);
+          const depth = state.puddleDepth;
+          const floorY = Math.min(minRimH, centerBaseH) - depth;
+          // Level 0° horizontal mud surface sits safely below the lowest rim point
+          const waterY = Math.min(minRimH - MUD_WATER_MARGIN, floorY + depth * 0.68);
+
+          sites.push({
+            x: cx,
+            z: cz,
+            halfSide,
+            craterR,
+            depth,
+            floorY,
+            waterY
+          });
+          return true;
+        };
+
+        if (state.puddleMode === "custom") {
+          state.customPuddles.forEach((cp, idx) => {
+            const rSeed = mulberry32(state.seed + 700 + idx * 31)();
+            pushValidatedSite(cp.x, cp.z, 1.55 + rSeed * 0.75);
+          });
+        } else if (state.mudCoverage > 0.01) {
+          const rng = mulberry32(state.seed + 511);
+          const targetCount = Math.max(1, Math.round(state.mudCoverage * 8));
+          let attempts = 0;
+          while (sites.length < targetCount && attempts < targetCount * 36) {
+            attempts++;
+            let cx, cz;
+            if (state.puddleMode === "meadow") {
+              const ang = rng() * Math.PI * 2;
+              const rad = 2.0 + rng() * 16.5;
+              cx = Math.cos(ang) * rad;
+              cz = Math.sin(ang) * rad;
+            } else {
+              cx = (rng() - 0.5) * (TERRAIN_SIZE - 18);
+              cz = (rng() - 0.5) * (TERRAIN_SIZE - 18);
+            }
+            const baseHalf = 1.35 + rng() * 0.95;
+            pushValidatedSite(cx, cz, baseHalf);
+          }
+        }
+
+        cachedPuddleKey = key;
+        cachedPuddleSites = sites;
+        return sites;
+      }
+
+      let cachedPathDefsKey = "";
+      let cachedPathDefs = [];
+
+      function getPathDefinitions() {
+        const key = `${state.seed}|${state.pathCount}`;
+        if (key === cachedPathDefsKey) return cachedPathDefs;
+
+        const defs = [];
+        const count = Math.max(0, Math.min(5, Math.round(state.pathCount)));
+        const rng = mulberry32(state.seed + 271);
+        const sideSign = rng() < 0.5 ? -1 : 1;
+
+        for (let i = 0; i < count; i++) {
+          const phase1 = rng() * Math.PI * 2;
+          const phase2 = rng() * Math.PI * 2;
+          if (i === 0) {
+            defs.push({
+              axis: "z",
+              offset: (rng() - 0.5) * 6.0,
+              slope: (rng() - 0.5) * 0.28,
+              freq1: 0.064 + rng() * 0.016,
+              amp1: 6.4 + rng() * 2.4,
+              phase1,
+              freq2: 0.030 + rng() * 0.012,
+              amp2: 3.0 + rng() * 1.8,
+              phase2,
+              widthMult: 1.0
+            });
+          } else if (i === 1) {
+            defs.push({
+              axis: "x",
+              offset: (rng() - 0.5) * 10.0,
+              slope: (rng() - 0.5) * 0.34,
+              freq1: 0.060 + rng() * 0.018,
+              amp1: 5.5 + rng() * 2.6,
+              phase1,
+              freq2: 0.028 + rng() * 0.012,
+              amp2: 2.6 + rng() * 1.8,
+              phase2,
+              widthMult: 0.88
+            });
+          } else if (i === 2) {
+            defs.push({
+              axis: "z",
+              offset: sideSign * (15.5 + rng() * 10.5),
+              slope: (rng() - 0.5) * 0.32,
+              freq1: 0.058 + rng() * 0.020,
+              amp1: 4.5 + rng() * 2.4,
+              phase1,
+              freq2: 0.029 + rng() * 0.012,
+              amp2: 2.2 + rng() * 1.5,
+              phase2,
+              widthMult: 0.82
+            });
+          } else if (i === 3) {
+            defs.push({
+              axis: "x",
+              offset: (rng() < 0.5 ? -1 : 1) * (15.5 + rng() * 10.5),
+              slope: (rng() - 0.5) * 0.32,
+              freq1: 0.058 + rng() * 0.020,
+              amp1: 4.5 + rng() * 2.4,
+              phase1,
+              freq2: 0.029 + rng() * 0.012,
+              amp2: 2.2 + rng() * 1.5,
+              phase2,
+              widthMult: 0.78
+            });
+          } else {
+            defs.push({
+              axis: "z",
+              offset: -sideSign * (16.0 + rng() * 10.0),
+              slope: (rng() - 0.5) * 0.30,
+              freq1: 0.056 + rng() * 0.018,
+              amp1: 4.2 + rng() * 2.2,
+              phase1,
+              freq2: 0.028 + rng() * 0.012,
+              amp2: 2.0 + rng() * 1.4,
+              phase2,
+              widthMult: 0.76
+            });
+          }
+        }
+
+        cachedPathDefsKey = key;
+        cachedPathDefs = defs;
+        return defs;
+      }
+
+      function getBasePathCoord(def, t) {
+        return (
+          def.offset +
+          def.slope * t +
+          Math.sin(t * def.freq1 + def.phase1) * def.amp1 +
+          Math.cos(t * def.freq2 + def.phase2) * def.amp2
+        );
+      }
+
+      // Smooth continuous Gaussian deflection so every path curves naturally around every puddle
+      function evalPathCoord(def, t) {
+        let coord = getBasePathCoord(def, t);
+        const sites = getMudPuddleSites();
+        const halfPath = state.pathWidth * 0.5 * def.widthMult;
+
+        for (let i = 0; i < sites.length; i++) {
+          const s = sites[i];
+          const clearance = s.craterR + halfPath + 2.1;
+          const sAlong = def.axis === "z" ? s.z : s.x;
+          const sAcross = def.axis === "z" ? s.x : s.z;
+          const dAlong = t - sAlong;
+          const spread = clearance * 1.18;
+          const weight = Math.exp(-(dAlong * dAlong) / (2 * spread * spread));
+          if (weight < 0.002) continue;
+
+          const baseAtPuddle = getBasePathCoord(def, sAlong);
+          const dBase = baseAtPuddle - sAcross;
+          const dir = dBase >= 0 ? 1 : -1;
+          const neededShift = Math.max(0, clearance - Math.abs(dBase));
+          coord += dir * neededShift * weight;
+        }
+
+        const limit = TERRAIN_SIZE * 0.5 - halfPath - 2.0;
+        return Math.max(-limit, Math.min(limit, coord));
+      }
+
+      function getPathCenterX(z) {
+        const defs = getPathDefinitions();
+        if (defs.length === 0) return 0;
+        return evalPathCoord(defs[0], z);
+      }
+
+      function getTerrainFeatures(x, z) {
+        const defs = getPathDefinitions();
+        const baseHalfW = state.pathWidth * 0.5;
+        let bestPathMask = 0;
+        let minEdgeDist = Infinity;
+
+        for (let i = 0; i < defs.length; i++) {
+          const def = defs[i];
+          const t = def.axis === "z" ? z : x;
+          const across = def.axis === "z" ? x : z;
+          const c = evalPathCoord(def, t);
+          const dc = evalPathCoord(def, t + 0.5) - evalPathCoord(def, t - 0.5);
+          const perpDist = Math.abs(across - c) / Math.hypot(1, dc);
+          const halfW = baseHalfW * def.widthMult;
+          const mask = 1.0 - smoothstep((perpDist - halfW * 0.65) / (halfW * 0.85 + 0.35));
+          if (mask > bestPathMask) bestPathMask = mask;
+          const edgeDist = perpDist - halfW;
+          if (edgeDist < minEdgeDist) minEdgeDist = edgeDist;
+        }
+
+        const distPath = defs.length > 0 ? Math.max(0, minEdgeDist + baseHalfW) : 999;
+        const clearingMask = 1.0 - smoothstep((Math.hypot(x, z) - 7.5) / 14.0);
+        return { pathMask: bestPathMask, clearingMask, distPath };
+      }
+
+      function getTerrainHeight(x, z) {
+        let h = getBaseTerrainHeight(x, z);
+
+        // Gentle footpath flattening
+        const { pathMask } = getTerrainFeatures(x, z);
+        if (pathMask > 0.001) {
+          h -= pathMask * 0.14;
+        }
+
+        // Carve smooth crater bowls underneath every flat 1:1 square mud puddle
+        const sites = getMudPuddleSites();
+        for (let i = 0; i < sites.length; i++) {
+          const s = sites[i];
+          const d = Math.hypot(x - s.x, z - s.z);
+          if (d < s.craterR) {
+            const u = d / s.craterR;
+            // Smooth basin curve: flat-bottomed bowl transitioning smoothly to terrain rim
+            const bowlFactor = Math.pow(1.0 - smoothstep(u), 1.35);
+            const targetFloor = s.floorY + (u * u) * Math.min(0.35, s.depth * 0.18);
+            h = h * (1.0 - bowlFactor) + Math.min(h, targetFloor) * bowlFactor;
+          }
+        }
+        return h;
+      }
+
+      // -----------------------------------------------------------------------
+      // 4. Three.js Core Scene, Camera, Renderer, Lights & Sky
+      // -----------------------------------------------------------------------
+      const container = document.getElementById("canvas-container");
+      const scene = new THREE.Scene();
+
+      const camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.1, 320);
+      camera.position.set(22, 16, 26);
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.outputEncoding = THREE.sRGBEncoding;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.05;
+      container.appendChild(renderer.domElement);
+
+      const controls = new THREE.OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.065;
+      controls.maxPolarAngle = Math.PI * 0.485;
+      controls.minDistance = 4;
+      controls.maxDistance = 88;
+      controls.target.set(0, 2.2, 0);
+
+      // Sky Dome Shader
+      const skyGeo = new THREE.SphereGeometry(180, 32, 20);
+      const skyMat = new THREE.ShaderMaterial({
+        side: THREE.BackSide,
+        depthWrite: false,
+        uniforms: {
+          topColor: { value: new THREE.Color(0x3b6088) },
+          bottomColor: { value: new THREE.Color(0xf4a867) }
+        },
+        vertexShader: `
+          varying vec3 vWorldPos;
+          void main() {
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vWorldPos = wp.xyz;
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 topColor;
+          uniform vec3 bottomColor;
+          varying vec3 vWorldPos;
+          void main() {
+            float h = normalize(vWorldPos).y;
+            float t = pow(max(h, 0.0), 0.55);
+            gl_FragColor = vec4(mix(bottomColor, topColor, t), 1.0);
+          }
+        `
+      });
+      const skyMesh = new THREE.Mesh(skyGeo, skyMat);
+      scene.add(skyMesh);
+
+      // Lights
+      const sunLight = new THREE.DirectionalLight(0xffd29d, 1.65);
+      sunLight.position.set(38, 28, 22);
+      sunLight.castShadow = true;
+      sunLight.shadow.mapSize.width = 2048;
+      sunLight.shadow.mapSize.height = 2048;
+      sunLight.shadow.camera.near = 4;
+      sunLight.shadow.camera.far = 140;
+      const shadowExtent = 52;
+      sunLight.shadow.camera.left = -shadowExtent;
+      sunLight.shadow.camera.right = shadowExtent;
+      sunLight.shadow.camera.top = shadowExtent;
+      sunLight.shadow.camera.bottom = -shadowExtent;
+      sunLight.shadow.bias = -0.0006;
+      scene.add(sunLight);
+
+      const hemiLight = new THREE.HemisphereLight(0xffe4bd, 0x3e4b2b, 0.72);
+      scene.add(hemiLight);
+
+      const ambientLight = new THREE.AmbientLight(0x564838, 0.32);
+      scene.add(ambientLight);
+
+      // Soft circular sprite for floating pollen / fireflies
+      function createSoftParticleTexture() {
+        const c = document.createElement("canvas");
+        c.width = 64;
+        c.height = 64;
+        const ctx = c.getContext("2d");
+        const grad = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+        grad.addColorStop(0.0, "rgba(255,255,255,1)");
+        grad.addColorStop(0.35, "rgba(255,255,255,0.75)");
+        grad.addColorStop(0.7, "rgba(255,255,255,0.18)");
+        grad.addColorStop(1.0, "rgba(255,255,255,0)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 64, 64);
+        const tex = new THREE.CanvasTexture(c);
+        tex.needsUpdate = true;
+        return tex;
+      }
+
+      const PARTICLE_COUNT = 220;
+      const particleGeo = new THREE.BufferGeometry();
+      const particleBasePos = new Float32Array(PARTICLE_COUNT * 3);
+      const particlePos = new Float32Array(PARTICLE_COUNT * 3);
+      const pRng = mulberry32(9911);
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        const x = (pRng() - 0.5) * 68;
+        const y = 1.2 + pRng() * 14;
+        const z = (pRng() - 0.5) * 68;
+        particleBasePos[i * 3] = x;
+        particleBasePos[i * 3 + 1] = y;
+        particleBasePos[i * 3 + 2] = z;
+        particlePos[i * 3] = x;
+        particlePos[i * 3 + 1] = y;
+        particlePos[i * 3 + 2] = z;
+      }
+      particleGeo.setAttribute("position", new THREE.BufferAttribute(particlePos, 3));
+      const particleMat = new THREE.PointsMaterial({
+        color: 0xfff3b0,
+        size: 0.42,
+        map: createSoftParticleTexture(),
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      });
+      const particlePoints = new THREE.Points(particleGeo, particleMat);
+      scene.add(particlePoints);
+
+      function applyLightingPreset(presetKey) {
+        const cfg = LIGHTING_CONFIGS[presetKey] || LIGHTING_CONFIGS.golden;
+        state.lighting = presetKey;
+        skyMat.uniforms.topColor.value.setHex(cfg.skyTop);
+        skyMat.uniforms.bottomColor.value.setHex(cfg.skyHorizon);
+        scene.fog = new THREE.FogExp2(cfg.fogColor, cfg.fogDensity);
+        sunLight.color.setHex(cfg.sunColor);
+        sunLight.intensity = cfg.sunIntensity;
+        sunLight.position.set(cfg.sunPos[0], cfg.sunPos[1], cfg.sunPos[2]);
+        hemiLight.color.setHex(cfg.hemiSky);
+        hemiLight.groundColor.setHex(cfg.hemiGround);
+        hemiLight.intensity = cfg.hemiIntensity;
+        ambientLight.color.setHex(cfg.ambientColor);
+        ambientLight.intensity = cfg.ambientIntensity;
+        particleMat.color.setHex(cfg.particleColor);
+      }
+
+      function applyCameraPreset(preset) {
+        if (preset === "overview") {
+          camera.position.set(24, 17, 26);
+          controls.target.set(0, 2.0, 0);
+        } else if (preset === "clearing") {
+          const pathX = getPathCenterX(6);
+          const h = getTerrainHeight(pathX, 6);
+          camera.position.set(pathX + 7.5, h + 3.4, 13.5);
+          controls.target.set(pathX, h + 1.8, -2.0);
+        } else if (preset === "canopy") {
+          camera.position.set(-14, 9.5, 16);
+          controls.target.set(2, 5.2, -3);
+        }
+        controls.update();
+      }
+
+      // -----------------------------------------------------------------------
+      // 5. Realistic Procedural Textures + Alpha Bleed + AI Seamless Tiles
+      // -----------------------------------------------------------------------
+      const sceneTextures = {
+        terrain: null,
+        bark: null,
+        barkBump: null,
+        pine: null,
+        broadleaf: null,
+        rock: null,
+        rockBump: null,
+        mud: null,
+        mudBump: null
+      };
+
+      const customAiTextures = {
+        terrain: null, // standalone 1024x1024 seamless canvas
+        path: null,    // standalone 1024x1024 seamless canvas
+        mud: null,
+        bark: null,
+        pine: null,
+        broadleaf: null,
+        rock: null
+      };
+
+      const alphaMaskCache = {
+        pine: null,
+        broadleaf: null
+      };
+
+      function buildPixelTexture(size, fn, isColor = true) {
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        const img = ctx.createImageData(size, size);
+        const data = img.data;
+        for (let y = 0; y < size; y++) {
+          const v = y / size;
+          for (let x = 0; x < size; x++) {
+            const u = x / size;
+            const [r, g, b] = fn(u, v, x, y);
+            const idx = (y * size + x) * 4;
+            data[idx] = Math.max(0, Math.min(255, Math.round(r)));
+            data[idx + 1] = Math.max(0, Math.min(255, Math.round(g)));
+            data[idx + 2] = Math.max(0, Math.min(255, Math.round(b)));
+            data[idx + 3] = 255;
+          }
+        }
+        ctx.putImageData(img, 0, 0);
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
+        tex.anisotropy = 8;
+        if (isColor) tex.encoding = THREE.sRGBEncoding;
+        tex.needsUpdate = true;
+        return tex;
+      }
+
+      function buildBumpFromHeightArray(size, heightArr) {
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        const img = ctx.createImageData(size, size);
+        const data = img.data;
+        for (let i = 0; i < size * size; i++) {
+          const v = Math.max(0, Math.min(255, Math.round(heightArr[i] * 255)));
+          data[i * 4] = v;
+          data[i * 4 + 1] = v;
+          data[i * 4 + 2] = v;
+          data[i * 4 + 3] = 255;
+        }
+        ctx.putImageData(img, 0, 0);
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
+        tex.needsUpdate = true;
+        return tex;
+      }
+
+      // Bleeds opaque leaf/needle RGB into transparent pixels so mipmaps never get dark fringes
+      function applyAlphaColorBleed(canvas, fallbackR, fallbackG, fallbackB, iterations = 10) {
+        const w = canvas.width;
+        const h = canvas.height;
+        const ctx = canvas.getContext("2d");
+        const img = ctx.getImageData(0, 0, w, h);
+        const data = img.data;
+        const filled = new Uint8Array(w * h);
+        for (let i = 0; i < w * h; i++) {
+          if (data[i * 4 + 3] > 20) filled[i] = 1;
+        }
+        const nextFilled = new Uint8Array(filled);
+        const copyRGB = new Uint8ClampedArray(data);
+        for (let iter = 0; iter < iterations; iter++) {
+          let changed = false;
+          for (let y = 0; y < h; y++) {
+            for (let x = 0; x < w; x++) {
+              const idx = y * w + x;
+              if (filled[idx]) continue;
+              let rSum = 0, gSum = 0, bSum = 0, count = 0;
+              for (let dy = -1; dy <= 1; dy++) {
+                const ny = y + dy;
+                if (ny < 0 || ny >= h) continue;
+                for (let dx = -1; dx <= 1; dx++) {
+                  const nx = x + dx;
+                  if (nx < 0 || nx >= w) continue;
+                  const nIdx = ny * w + nx;
+                  if (filled[nIdx]) {
+                    const p = nIdx * 4;
+                    rSum += copyRGB[p];
+                    gSum += copyRGB[p + 1];
+                    bSum += copyRGB[p + 2];
+                    count++;
+                  }
+                }
+              }
+              if (count > 0) {
+                const p = idx * 4;
+                data[p] = Math.round(rSum / count);
+                data[p + 1] = Math.round(gSum / count);
+                data[p + 2] = Math.round(bSum / count);
+                nextFilled[idx] = 1;
+                changed = true;
+              }
+            }
+          }
+          filled.set(nextFilled);
+          copyRGB.set(data);
+          if (!changed) break;
+        }
+        for (let i = 0; i < w * h; i++) {
+          if (!filled[i]) {
+            const p = i * 4;
+            data[p] = fallbackR;
+            data[p + 1] = fallbackG;
+            data[p + 2] = fallbackB;
+          }
+        }
+        ctx.putImageData(img, 0, 0);
+      }
+
+      // Bilinear sampler for AI tiled canvases
+      function extractTiledImageSampler(canvas, repeats) {
+        if (!canvas) return null;
+        const w = canvas.width;
+        const h = canvas.height;
+        const data = canvas.getContext("2d").getImageData(0, 0, w, h).data;
+        return function (u, v, outColor) {
+          const su = (((u * repeats) % 1) + 1) % 1 * w;
+          const sv = (((v * repeats) % 1) + 1) % 1 * h;
+          const x0 = Math.floor(su) % w;
+          const y0 = Math.floor(sv) % h;
+          const x1 = (x0 + 1) % w;
+          const y1 = (y0 + 1) % h;
+          const fx = su - Math.floor(su);
+          const fy = sv - Math.floor(sv);
+
+          const i00 = (y0 * w + x0) * 4;
+          const i10 = (y0 * w + x1) * 4;
+          const i01 = (y1 * w + x0) * 4;
+          const i11 = (y1 * w + x1) * 4;
+
+          const r = ((data[i00] * (1 - fx) + data[i10] * fx) * (1 - fy) + (data[i01] * (1 - fx) + data[i11] * fx) * fy) / 255;
+          const g = ((data[i00 + 1] * (1 - fx) + data[i10 + 1] * fx) * (1 - fy) + (data[i01 + 1] * (1 - fx) + data[i11 + 1] * fx) * fy) / 255;
+          const b = ((data[i00 + 2] * (1 - fx) + data[i10 + 2] * fx) * (1 - fy) + (data[i01 + 2] * (1 - fx) + data[i11 + 2] * fx) * fy) / 255;
+          outColor.setRGB(r, g, b);
+        };
+      }
+
+      // 2048x2048 High-Resolution Terrain & Winding Footpath Albedo Map (Unbaked)
+      function createTerrainTexture(seed) {
+        const size = 2048;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        const img = ctx.createImageData(size, size);
+        const data = img.data;
+
+        const cDeepMoss = new THREE.Color(0x3a5b28);
+        const cForestGrass = new THREE.Color(0x527d32);
+        const cLushGrass = new THREE.Color(0x6c963d);
+        const cDryClover = new THREE.Color(0x88a44a);
+        const cFallenNeedles = new THREE.Color(0x645434);
+        const cPathEdge = new THREE.Color(0x7d7648);
+        const cPathSoil = new THREE.Color(0xa68358);
+        const cPathGrit = new THREE.Color(0x8f714c);
+        const cCraterMud = new THREE.Color(0x573f29);
+        const cCraterRim = new THREE.Color(0x6e5436);
+
+        const tmp = new THREE.Color();
+        const pathCol = new THREE.Color();
+        const mudCol = new THREE.Color();
+
+        const sites = getMudPuddleSites();
+        const halfWorld = TERRAIN_SIZE * 0.5;
+        const halfPath = state.pathWidth * 0.5;
+        const pathDefs = getPathDefinitions();
+        const zPaths = pathDefs.filter((d) => d.axis === "z");
+        const xPaths = pathDefs.filter((d) => d.axis === "x");
+
+        // Precompute East-West paths once per X column for fast 2048x2048 synthesis
+        const xPathTables = xPaths.map((def) => {
+          const coords = new Float32Array(size);
+          const invSlopes = new Float32Array(size);
+          for (let px = 0; px < size; px++) {
+            const wx = (px / size - 0.5) * TERRAIN_SIZE;
+            coords[px] = evalPathCoord(def, wx);
+            const dc = evalPathCoord(def, wx + 0.5) - evalPathCoord(def, wx - 0.5);
+            invSlopes[px] = 1.0 / Math.hypot(1, dc);
+          }
+          return { def, coords, invSlopes, halfW: halfPath * def.widthMult };
+        });
+
+        const aiGrassSampler = extractTiledImageSampler(customAiTextures.terrain, state.groundTiling);
+        const aiPathSampler = extractTiledImageSampler(customAiTextures.path, Math.round(state.groundTiling * 1.15));
+
+        for (let py = 0; py < size; py++) {
+          const v = py / size;
+          const worldZ = (v - 0.5) * TERRAIN_SIZE;
+
+          // Evaluate North-South paths once per scanline
+          const rowZPaths = zPaths.map((def) => {
+            const cx = evalPathCoord(def, worldZ);
+            const dc = evalPathCoord(def, worldZ + 0.5) - evalPathCoord(def, worldZ - 0.5);
+            return { cx, invSlope: 1.0 / Math.hypot(1, dc), halfW: halfPath * def.widthMult };
+          });
+
+          // Pre-filter puddles whose Z span intersects this scanline
+          const activeSites = [];
+          for (let i = 0; i < sites.length; i++) {
+            const s = sites[i];
+            if (Math.abs(worldZ - s.z) < s.craterR * 1.38) activeSites.push(s);
+          }
+
+          for (let px = 0; px < size; px++) {
+            const u = px / size;
+            const worldX = (u - 0.5) * TERRAIN_SIZE;
+
+            const macroPatch = fbm2D(worldX * 0.065, worldZ * 0.065, seed + 303, 3) * 0.5 + 0.5;
+            const microPatch = valueNoise2D(worldX * 0.48, worldZ * 0.48, seed + 419);
+            const fineTurf = valueNoise2D(worldX * 2.1, worldZ * 2.1, seed + 521);
+            const speckle = hash2D(px, py, seed + 701);
+
+            if (aiGrassSampler) {
+              aiGrassSampler(u, v, tmp);
+            } else {
+              const clearingMask = 1.0 - smoothstep((Math.hypot(worldX, worldZ) - 7.5) / 14.0);
+              tmp.copy(cDeepMoss).lerp(cForestGrass, Math.min(1, Math.max(0, macroPatch * 1.25)));
+              tmp.lerp(cLushGrass, microPatch * 0.58);
+              tmp.lerp(cDryClover, clearingMask * 0.52 * (0.5 + microPatch * 0.5));
+              const litterMask = Math.max(0, 1.0 - clearingMask * 1.4) * Math.max(0, (0.48 - macroPatch) * 1.55);
+              if (litterMask > 0.01) tmp.lerp(cFallenNeedles, Math.min(0.55, litterMask));
+              const bladeShift = (fineTurf - 0.5) * 0.085 + (speckle - 0.5) * 0.055;
+              tmp.r = Math.min(1, Math.max(0, tmp.r + bladeShift * 0.72));
+              tmp.g = Math.min(1, Math.max(0, tmp.g + bladeShift));
+              tmp.b = Math.min(1, Math.max(0, tmp.b + bladeShift * 0.52));
+            }
+
+            // Multiple Winding Dirt Footpaths (blended cleanly at intersections)
+            let pathMask = 0;
+            for (let i = 0; i < rowZPaths.length; i++) {
+              const rp = rowZPaths[i];
+              const d = Math.abs(worldX - rp.cx) * rp.invSlope;
+              if (d < rp.halfW * 1.5 + 0.35) {
+                const m = 1.0 - smoothstep((d - rp.halfW * 0.65) / (rp.halfW * 0.85 + 0.35));
+                if (m > pathMask) pathMask = m;
+              }
+            }
+            for (let i = 0; i < xPathTables.length; i++) {
+              const xp = xPathTables[i];
+              const d = Math.abs(worldZ - xp.coords[px]) * xp.invSlopes[px];
+              if (d < xp.halfW * 1.5 + 0.35) {
+                const m = 1.0 - smoothstep((d - xp.halfW * 0.65) / (xp.halfW * 0.85 + 0.35));
+                if (m > pathMask) pathMask = m;
+              }
+            }
+
+            if (pathMask > 0.005) {
+              if (aiPathSampler) {
+                aiPathSampler(u, v, pathCol);
+                tmp.lerp(pathCol, smoothstep(pathMask));
+              } else {
+                const edgeBlend = smoothstep(Math.min(1, pathMask * 1.65));
+                const centerBlend = smoothstep(Math.max(0, (pathMask - 0.22) / 0.78));
+                pathCol.copy(cPathEdge).lerp(cPathSoil, centerBlend);
+                pathCol.lerp(cPathGrit, microPatch * 0.45 * centerBlend);
+                const gritShift = (speckle - 0.5) * 0.11 + (fineTurf - 0.5) * 0.06;
+                pathCol.r = Math.min(1, Math.max(0, pathCol.r + gritShift));
+                pathCol.g = Math.min(1, Math.max(0, pathCol.g + gritShift * 0.92));
+                pathCol.b = Math.min(1, Math.max(0, pathCol.b + gritShift * 0.8));
+                if (speckle > 0.955 && centerBlend > 0.35) {
+                  pathCol.offsetHSL(0, -0.08, 0.11);
+                }
+                tmp.lerp(pathCol, edgeBlend);
+              }
+            }
+
+            // Mud Crater Rim Coloring
+            for (let i = 0; i < activeSites.length; i++) {
+              const s = activeSites[i];
+              const d = Math.hypot(worldX - s.x, worldZ - s.z);
+              const rimR = s.craterR * 1.28;
+              if (d < rimR) {
+                const t = 1.0 - smoothstep((d - s.craterR * 0.55) / (rimR - s.craterR * 0.55));
+                mudCol.copy(cCraterRim).lerp(cCraterMud, smoothstep(1.0 - d / s.craterR));
+                mudCol.r = Math.max(0, mudCol.r + (speckle - 0.5) * 0.05);
+                mudCol.g = Math.max(0, mudCol.g + (speckle - 0.5) * 0.045);
+                mudCol.b = Math.max(0, mudCol.b + (speckle - 0.5) * 0.04);
+                tmp.lerp(mudCol, t * 0.92);
+              }
+            }
+
+            const idx = (py * size + px) * 4;
+            data[idx] = Math.round(tmp.r * 255);
+            data[idx + 1] = Math.round(tmp.g * 255);
+            data[idx + 2] = Math.round(tmp.b * 255);
+            data[idx + 3] = 255;
+          }
+        }
+
+        ctx.putImageData(img, 0, 0);
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.encoding = THREE.sRGBEncoding;
+        tex.anisotropy = 8;
+        tex.needsUpdate = true;
+        return tex;
+      }
+
+      // Alpha-Cutout Pine Bough Spray Texture (512x512)
+      function createProceduralPineTexture() {
+        const size = 512;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        ctx.clearRect(0, 0, size, size);
+        const rng = mulberry32(8821);
+
+        function drawConiferShoot(x0, y0, x1, y1, stemW, needleLen, density) {
+          const dx = x1 - x0;
+          const dy = y1 - y0;
+          const len = Math.hypot(dx, dy);
+          const ang = Math.atan2(dy, dx);
+
+          // Woody branchlet stem
+          ctx.strokeStyle = "#5a422c";
+          ctx.lineCap = "round";
+          ctx.lineWidth = stemW;
+          ctx.beginPath();
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x1, y1);
+          ctx.stroke();
+
+          const steps = Math.max(12, Math.floor(len * density));
+          for (let i = 0; i <= steps; i++) {
+            const t = i / steps;
+            const px = x0 + dx * t;
+            const py = y0 + dy * t;
+            const taper = 1.0 - t * 0.42;
+            for (let side = -1; side <= 1; side += 2) {
+              const spread = (0.48 + rng() * 0.56) * side;
+              const nAng = ang + spread;
+              const nLen = needleLen * taper * (0.78 + rng() * 0.44);
+              const nx = px + Math.cos(nAng) * nLen;
+              const ny = py + Math.sin(nAng) * nLen;
+              const tone = rng();
+              const r = Math.round(28 + tone * 26 + t * 14);
+              const g = Math.round(74 + tone * 38 + t * 22);
+              const b = Math.round(34 + tone * 18 + t * 8);
+              ctx.strokeStyle = `rgb(${r},${g},${b})`;
+              ctx.lineWidth = 2.0 + rng() * 1.4;
+              ctx.beginPath();
+              ctx.moveTo(px, py);
+              ctx.lineTo(nx, ny);
+              ctx.stroke();
+            }
+          }
+        }
+
+        const stemX0 = 256, stemY0 = 498, stemX1 = 256, stemY1 = 22;
+        const subBranches = [
+          { t: 0.08, ang: -1.02, len: 175, nLen: 36 },
+          { t: 0.10, ang: 1.00, len: 178, nLen: 36 },
+          { t: 0.20, ang: -0.92, len: 196, nLen: 36 },
+          { t: 0.22, ang: 0.90, len: 194, nLen: 36 },
+          { t: 0.34, ang: -0.82, len: 198, nLen: 35 },
+          { t: 0.36, ang: 0.80, len: 195, nLen: 35 },
+          { t: 0.48, ang: -0.74, len: 184, nLen: 32 },
+          { t: 0.50, ang: 0.72, len: 182, nLen: 32 },
+          { t: 0.62, ang: -0.64, len: 158, nLen: 30 },
+          { t: 0.64, ang: 0.62, len: 154, nLen: 30 },
+          { t: 0.75, ang: -0.54, len: 120, nLen: 28 },
+          { t: 0.76, ang: 0.52, len: 118, nLen: 28 },
+          { t: 0.86, ang: -0.44, len: 80, nLen: 24 },
+          { t: 0.87, ang: 0.44, len: 78, nLen: 24 }
+        ];
+
+        subBranches.forEach((sb) => {
+          const sx = stemX0 + (stemX1 - stemX0) * sb.t;
+          const sy = stemY0 + (stemY1 - stemY0) * sb.t;
+          const ang = -Math.PI * 0.5 + sb.ang;
+          const ex = sx + Math.cos(ang) * sb.len;
+          const ey = sy + Math.sin(ang) * sb.len;
+          drawConiferShoot(sx, sy, ex, ey, 4.4 * (1 - sb.t * 0.45), sb.nLen, 0.52);
+
+          if (sb.len > 110) {
+            const mx = sx + (ex - sx) * 0.44;
+            const my = sy + (ey - sy) * 0.44;
+            const subAng1 = ang + (sb.ang > 0 ? 0.52 : -0.52);
+            const subAng2 = ang + (sb.ang > 0 ? -0.42 : 0.42);
+            drawConiferShoot(mx, my, mx + Math.cos(subAng1) * (sb.len * 0.52), my + Math.sin(subAng1) * (sb.len * 0.52), 2.5, 28, 0.46);
+            drawConiferShoot(mx, my, mx + Math.cos(subAng2) * (sb.len * 0.45), my + Math.sin(subAng2) * (sb.len * 0.45), 2.2, 25, 0.44);
+          }
+        });
+
+        drawConiferShoot(stemX0, stemY0, stemX1, stemY1, 7.5, 38, 0.56);
+        applyAlphaColorBleed(canvas, 34, 76, 38, 10);
+
+        alphaMaskCache.pine = ctx.getImageData(0, 0, size, size).data;
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.wrapS = THREE.ClampToEdgeWrapping;
+        tex.wrapT = THREE.ClampToEdgeWrapping;
+        tex.anisotropy = 8;
+        tex.encoding = THREE.sRGBEncoding;
+        tex.needsUpdate = true;
+        return tex;
+      }
+
+      // Alpha-Cutout Broadleaf Leaf Rosette Texture (512x512)
+      function createProceduralBroadleafTexture() {
+        const size = 512;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        ctx.clearRect(0, 0, size, size);
+        const rng = mulberry32(6331);
+
+        // Delicate central woody twigs
+        ctx.strokeStyle = "#5c4630";
+        ctx.lineCap = "round";
+        const twigs = [
+          [256, 345, 256, 155, 5.5],
+          [256, 280, 145, 215, 3.8],
+          [256, 275, 368, 210, 3.8],
+          [256, 225, 165, 130, 3.2],
+          [256, 220, 348, 128, 3.2],
+          [256, 315, 172, 355, 3.0],
+          [256, 315, 340, 355, 3.0]
+        ];
+        twigs.forEach(([x0, y0, x1, y1, w]) => {
+          ctx.lineWidth = w;
+          ctx.beginPath();
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x1, y1);
+          ctx.stroke();
+        });
+
+        function drawDetailedLeaf(cx, cy, ang, len, wid, palette) {
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.rotate(ang);
+
+          // Petiole stem
+          ctx.strokeStyle = "#5d6b34";
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          ctx.moveTo(0, 8);
+          ctx.lineTo(0, -4);
+          ctx.stroke();
+
+          // Ovate serrated blade
+          const grad = ctx.createLinearGradient(0, 0, 0, -len);
+          grad.addColorStop(0, palette[0]);
+          grad.addColorStop(0.55, palette[1]);
+          grad.addColorStop(1, palette[2]);
+          ctx.fillStyle = grad;
+
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.bezierCurveTo(wid * 0.95, -len * 0.22, wid * 0.88, -len * 0.72, 0, -len);
+          ctx.bezierCurveTo(-wid * 0.88, -len * 0.72, -wid * 0.95, -len * 0.22, 0, 0);
+          ctx.closePath();
+          ctx.fill();
+
+          // Central midrib & lateral veins
+          ctx.strokeStyle = "rgba(182, 215, 112, 0.52)";
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(0, -2);
+          ctx.lineTo(0, -len * 0.9);
+          ctx.stroke();
+
+          ctx.lineWidth = 1.0;
+          for (let v = 0.22; v <= 0.78; v += 0.18) {
+            const y = -len * v;
+            const span = wid * Math.sin(v * Math.PI) * 0.62;
+            ctx.beginPath();
+            ctx.moveTo(0, y);
+            ctx.lineTo(span, y - len * 0.12);
+            ctx.moveTo(0, y);
+            ctx.lineTo(-span, y - len * 0.12);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
+        const leafPalettes = [
+          ["#325823", "#46752f", "#5e8f3b"],
+          ["#3c6528", "#558736", "#6fa244"],
+          ["#436e2b", "#5c9138", "#7cae48"],
+          ["#2b4e1f", "#3e6a2a", "#528235"]
+        ];
+
+        const leafNodes = [];
+        // Outer ring
+        for (let i = 0; i < 16; i++) {
+          const a = (i / 16) * Math.PI * 2;
+          leafNodes.push({
+            x: 256 + Math.cos(a) * 105,
+            y: 256 + Math.sin(a) * 105,
+            ang: a + Math.PI * 0.5,
+            l: 96,
+            w: 44
+          });
+        }
+        // Mid ring
+        for (let i = 0; i < 11; i++) {
+          const a = (i / 11) * Math.PI * 2 + 0.25;
+          leafNodes.push({
+            x: 256 + Math.cos(a) * 58,
+            y: 256 + Math.sin(a) * 58,
+            ang: a + Math.PI * 0.5,
+            l: 88,
+            w: 41
+          });
+        }
+        // Center cluster
+        for (let i = 0; i < 6; i++) {
+          const a = (i / 6) * Math.PI * 2 + 0.5;
+          leafNodes.push({
+            x: 256 + Math.cos(a) * 18,
+            y: 256 + Math.sin(a) * 18,
+            ang: a + Math.PI * 0.5,
+            l: 78,
+            w: 38
+          });
+        }
+
+        leafNodes.forEach((ln, idx) => {
+          const jx = (rng() - 0.5) * 16;
+          const jy = (rng() - 0.5) * 16;
+          const jAng = (rng() - 0.5) * 0.28;
+          const sc = 0.88 + rng() * 0.25;
+          const palIdx = idx < 12 ? 3 : Math.floor(rng() * leafPalettes.length);
+          drawDetailedLeaf(ln.x + jx, ln.y + jy, ln.ang + jAng, ln.l * sc, ln.w * sc, leafPalettes[palIdx]);
+        });
+
+        applyAlphaColorBleed(canvas, 56, 108, 41, 10);
+        alphaMaskCache.broadleaf = ctx.getImageData(0, 0, size, size).data;
+
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.wrapS = THREE.ClampToEdgeWrapping;
+        tex.wrapT = THREE.ClampToEdgeWrapping;
+        tex.anisotropy = 8;
+        tex.encoding = THREE.sRGBEncoding;
+        tex.needsUpdate = true;
+        return tex;
+      }
+
+      function rebuildProceduralTextures(terrainOnly = false) {
+        if (sceneTextures.terrain) sceneTextures.terrain.dispose();
+        sceneTextures.terrain = createTerrainTexture(state.seed);
+        if (terrainOnly) return;
+
+        // 1. Tree Bark (512x512 + Bump)
+        if (customAiTextures.bark) {
+          sceneTextures.bark = customAiTextures.bark;
+        } else if (!sceneTextures.bark) {
+          const barkH = new Float32Array(512 * 512);
+          sceneTextures.bark = buildPixelTexture(512, (u, v, x, y) => {
+            const warp = (tileableFbm(u, v, 4, 4, 1101, 3) - 0.5) * 0.08;
+            const furrow = tileableFbm(u + warp, v, 22, 5, 1109, 4);
+            const grain = tileableFbm(u, v, 48, 12, 1117, 2);
+            const lichen = tileableFbm(u, v, 7, 7, 1129, 3);
+            const hVal = Math.min(1, Math.max(0, furrow * 0.72 + grain * 0.28));
+            barkH[y * 512 + x] = hVal;
+            let r = 64 + hVal * 52;
+            let g = 46 + hVal * 38;
+            let b = 32 + hVal * 26;
+            if (lichen > 0.73) {
+              const lm = (lichen - 0.73) / 0.27;
+              r = r * (1 - lm * 0.4) + 92 * lm * 0.4;
+              g = g * (1 - lm * 0.4) + 114 * lm * 0.4;
+              b = b * (1 - lm * 0.4) + 74 * lm * 0.4;
+            }
+            return [r, g, b];
+          }, true);
+          sceneTextures.barkBump = buildBumpFromHeightArray(512, barkH);
+        }
+
+        // 2. Pine Boughs (Alpha-Cutout)
+        if (customAiTextures.pine) {
+          sceneTextures.pine = customAiTextures.pine;
+        } else if (!sceneTextures.pine) {
+          sceneTextures.pine = createProceduralPineTexture();
+        }
+
+        // 3. Broadleaf Canopy (Alpha-Cutout)
+        if (customAiTextures.broadleaf) {
+          sceneTextures.broadleaf = customAiTextures.broadleaf;
+        } else if (!sceneTextures.broadleaf) {
+          sceneTextures.broadleaf = createProceduralBroadleafTexture();
+        }
+
+        // 4. Granite Rock (512x512 + Bump)
+        if (customAiTextures.rock) {
+          sceneTextures.rock = customAiTextures.rock;
+        } else if (!sceneTextures.rock) {
+          const rockH = new Float32Array(512 * 512);
+          sceneTextures.rock = buildPixelTexture(512, (u, v, x, y) => {
+            const base = tileableFbm(u, v, 8, 8, 3301, 4);
+            const crack = Math.abs(tileableFbm(u, v, 14, 14, 3313, 3) - 0.5) * 2.0;
+            const speck = hash2D(x, y, 3329);
+            const moss = tileableFbm(u, v, 5, 5, 3341, 3);
+            const hVal = Math.min(1, Math.max(0, base * 0.65 + crack * 0.35));
+            rockH[y * 512 + x] = hVal;
+            let r = 104 + hVal * 62 + (speck - 0.5) * 26;
+            let g = 106 + hVal * 60 + (speck - 0.5) * 24;
+            let b = 108 + hVal * 58 + (speck - 0.5) * 22;
+            if (moss > 0.69) {
+              const mm = (moss - 0.69) / 0.31;
+              r = r * (1 - mm * 0.55) + 76 * mm * 0.55;
+              g = g * (1 - mm * 0.55) + 106 * mm * 0.55;
+              b = b * (1 - mm * 0.55) + 54 * mm * 0.55;
+            }
+            return [r, g, b];
+          }, true);
+          sceneTextures.rockBump = buildBumpFromHeightArray(512, rockH);
+        }
+
+        // 5. Wet Mud Puddle (512x512 + Bump)
+        if (customAiTextures.mud) {
+          sceneTextures.mud = customAiTextures.mud;
+        } else if (!sceneTextures.mud) {
+          const mudH = new Float32Array(512 * 512);
+          sceneTextures.mud = buildPixelTexture(512, (u, v, x, y) => {
+            const swirl = tileableFbm(u, v, 5, 5, 5501, 4);
+            const silt = tileableFbm(u, v, 18, 18, 5519, 3);
+            const micro = tileableFbm(u, v, 48, 48, 5531, 2);
+            const grit = hash2D(x, y, 5557);
+            const dx = u - 0.5;
+            const dy = v - 0.5;
+            const radial = Math.hypot(dx, dy);
+            const ripple = Math.sin(radial * 44.0 + swirl * 6.5) * 0.5 + 0.5;
+            const hVal = Math.min(1, Math.max(0, swirl * 0.42 + silt * 0.33 + micro * 0.15 + ripple * 0.10));
+            mudH[y * 512 + x] = hVal;
+            let r = 46 + hVal * 60 + (grit - 0.5) * 16;
+            let g = 33 + hVal * 44 + (grit - 0.5) * 13;
+            let b = 22 + hVal * 29 + (grit - 0.5) * 10;
+            if (grit > 0.96) { r += 36; g += 32; b += 26; }
+            return [r, g, b];
+          }, true);
+          sceneTextures.mudBump = buildBumpFromHeightArray(512, mudH);
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // 6. Geometry Builders (Tapered Trunks, Tightly Anchored Foliage, Rocks)
+      // -----------------------------------------------------------------------
+      function mergeNonIndexedGeometries(geos) {
+        let totalVerts = 0;
+        let hasColor = false;
+        const prepared = geos.map((g) => {
+          const ni = g.index ? g.toNonIndexed() : g;
+          totalVerts += ni.attributes.position.count;
+          if (ni.attributes.color) hasColor = true;
+          return ni;
+        });
+
+        const positions = new Float32Array(totalVerts * 3);
+        const normals = new Float32Array(totalVerts * 3);
+        const uvs = new Float32Array(totalVerts * 2);
+        const colors = hasColor ? new Float32Array(totalVerts * 3) : null;
+
+        let offset = 0;
+        prepared.forEach((g) => {
+          const count = g.attributes.position.count;
+          positions.set(g.attributes.position.array, offset * 3);
+          if (g.attributes.normal) {
+            normals.set(g.attributes.normal.array, offset * 3);
+          }
+          if (g.attributes.uv) {
+            uvs.set(g.attributes.uv.array, offset * 2);
+          }
+          if (hasColor) {
+            if (g.attributes.color) {
+              colors.set(g.attributes.color.array, offset * 3);
+            } else {
+              for (let i = 0; i < count * 3; i++) colors[offset * 3 + i] = 1.0;
+            }
+          }
+          offset += count;
+          if (g !== geos[prepared.indexOf(g)]) g.dispose();
+        });
+
+        const merged = new THREE.BufferGeometry();
+        merged.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+        merged.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
+        merged.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+        if (hasColor) merged.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+        geos.forEach((g) => g.dispose());
+        return merged;
+      }
+
+      function buildTaperedBranchSegment(rBottom, rTop, length, radialSegs, heightSegs, bendX, bendZ, flareBase = 0, openEnded = true) {
+        const geo = new THREE.CylinderGeometry(rTop, rBottom, length, radialSegs, heightSegs, openEnded);
+        geo.translate(0, length * 0.5, 0);
+        const pos = geo.attributes.position;
+        const uv = geo.attributes.uv;
+        const avgCirc = Math.PI * (rBottom + rTop);
+        const uScale = Math.max(1.0, Math.round(avgCirc * 1.4));
+        const vScale = Math.max(1.0, length * 0.55);
+
+        for (let i = 0; i < pos.count; i++) {
+          let x = pos.getX(i);
+          const y = pos.getY(i);
+          let z = pos.getZ(i);
+          const t = Math.max(0, Math.min(1, y / length));
+
+          // Root buttress flare near ground
+          if (flareBase > 0 && t < 0.35) {
+            const rootT = 1.0 - t / 0.35;
+            const ang = Math.atan2(z, x);
+            const buttress = 1.0 + flareBase * rootT * rootT * (0.65 + 0.35 * Math.cos(ang * 4.0 + 0.4) + 0.2 * Math.sin(ang * 3.0));
+            x *= buttress;
+            z *= buttress;
+          }
+
+          // Organic curvature & subtle gnarl
+          const curve = t * t;
+          const wobble = Math.sin(t * Math.PI * 2.5) * 0.04 * length * (1.0 - t * 0.5);
+          x += bendX * curve + wobble;
+          z += bendZ * curve - wobble * 0.6;
+
+          pos.setXYZ(i, x, y, z);
+          if (uv) uv.setXY(i, uv.getX(i) * uScale, uv.getY(i) * vScale);
+        }
+
+        geo.computeVertexNormals();
+        return geo.index ? geo.toNonIndexed() : geo;
+      }
+
+      function getPineTrunkCenter(y) {
+        const length = 5.45 * state.treeHeightScale;
+        const t = Math.max(0, Math.min(1, y / length));
+        const curve = t * t;
+        const wobble = Math.sin(t * Math.PI * 2.5) * 0.04 * 5.45 * (1.0 - t * 0.5);
+        const thick = state.trunkThickness;
+        return {
+          x: 0.08 * curve + wobble,
+          z: -0.05 * curve - wobble * 0.6,
+          r: (0.26 * (1 - t) + 0.015 * t) * thick
+        };
+      }
+
+      function createPineTrunkGeometry() {
+        const parts = [];
+        const thick = state.trunkThickness;
+        const hScale = state.treeHeightScale;
+        const mainTrunk = buildTaperedBranchSegment(0.26 * thick, 0.015 * thick, 5.45 * hScale, 9, 7, 0.08, -0.05, 0.65, true);
+        parts.push(mainTrunk);
+
+        // Lower deadwood stubs
+        const stubs = [
+          { y: 1.12 * hScale, ry: 0.4, tilt: 1.18, len: 0.54, r0: 0.052 * thick, r1: 0.012 * thick },
+          { y: 1.44 * hScale, ry: 2.35, tilt: 1.12, len: 0.60, r0: 0.055 * thick, r1: 0.012 * thick },
+          { y: 1.72 * hScale, ry: 4.2, tilt: 1.08, len: 0.62, r0: 0.056 * thick, r1: 0.014 * thick },
+          { y: 1.98 * hScale, ry: 5.5, tilt: 1.15, len: 0.50, r0: 0.048 * thick, r1: 0.012 * thick }
+        ];
+        stubs.forEach((s) => {
+          const tc = getPineTrunkCenter(s.y);
+          const stub = buildTaperedBranchSegment(s.r0, s.r1, s.len, 5, 2, 0.03, 0.02, 0, true);
+          stub.rotateZ(s.tilt);
+          stub.rotateY(s.ry);
+          stub.translate(tc.x, s.y, tc.z);
+          stub.computeVertexNormals();
+          parts.push(stub);
+        });
+
+        // Interior woody bough limbs aligned with helical foliage whorls
+        const goldenAngle = 2.399963229728653;
+        const totalLimbs = Math.max(14, Math.round(20 * (0.6 + 0.4 * hScale)));
+        for (let i = 0; i < totalLimbs; i++) {
+          const u = i / (totalLimbs - 1);
+          const y = (1.52 + u * 3.30) * hScale;
+          const tc = getPineTrunkCenter(y);
+          const ang = i * 3 * goldenAngle;
+          const limbLen = 1.15 * (1.0 - u * 0.72) + 0.22;
+          const r0 = (0.052 * (1.0 - u * 0.65) + 0.014) * thick;
+          const r1 = 0.012 * thick;
+          const limb = buildTaperedBranchSegment(r0, r1, limbLen, 5, 2, 0, 0, 0, true);
+          limb.rotateX(Math.PI * 0.5 + (0.12 - u * 0.20));
+          limb.rotateY(ang);
+          limb.translate(tc.x, y, tc.z);
+          limb.computeVertexNormals();
+          parts.push(limb);
+        }
+        return mergeNonIndexedGeometries(parts);
+      }
+
+      function makeBoughFrondCard(width, length, droop, twist, tint, startOffset = 0) {
+        const g = new THREE.PlaneGeometry(width, length, 2, 4);
+        const pos = g.attributes.position;
+        const uv = g.attributes.uv;
+        const colors = new Float32Array(pos.count * 3);
+
+        for (let i = 0; i < pos.count; i++) {
+          const px = pos.getX(i); // -w/2..+w/2
+          const py = pos.getY(i); // -l/2..+l/2
+          const v = (py + length * 0.5) / length; // 0 at stem base, 1 at tip
+          const u = px / (width * 0.5); // -1..+1
+
+          const z = startOffset + v * length;
+          const arch = Math.sin(v * Math.PI) * 0.14 * length - v * v * droop;
+          const cup = -(u * u) * 0.08 * width;
+          const y = arch + cup + u * v * twist;
+          const x = px * (0.42 + 0.58 * Math.sin(Math.min(1, v * 1.15) * Math.PI * 0.5 + 0.35));
+
+          pos.setXYZ(i, x, y, z);
+          if (uv) uv.setXY(i, (u + 1) * 0.5, v);
+
+          const shade = tint * (0.76 + 0.24 * v);
+          colors[i * 3] = shade;
+          colors[i * 3 + 1] = shade;
+          colors[i * 3 + 2] = shade;
+        }
+        g.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+        g.computeVertexNormals();
+        return g.index ? g.toNonIndexed() : g;
+      }
+
+      function createPineFoliageGeometry() {
+        const parts = [];
+        const rng = mulberry32(4117);
+        const hScale = state.treeHeightScale;
+        const crownCenter = new THREE.Vector3(0, 3.3 * hScale, 0);
+        const tmpV = new THREE.Vector3();
+        const radialN = new THREE.Vector3();
+        const origN = new THREE.Vector3();
+
+        const goldenAngle = 2.399963229728653;
+        const fullness = state.foliageDensity;
+        const totalBoughs = Math.max(24, Math.min(110, Math.round(62 * fullness * (0.55 + 0.45 * hScale))));
+        const cardScale = 0.80 + fullness * 0.20;
+        const yMin = 1.44 * hScale;
+        const yMax = 5.36 * hScale;
+
+        for (let i = 0; i < totalBoughs; i++) {
+          const u = i / (totalBoughs - 1);
+          const y = yMin + u * (yMax - yMin);
+          const tc = getPineTrunkCenter(y);
+          const ang = i * goldenAngle + (rng() - 0.5) * 0.07;
+
+          const len = (1.88 * (1.0 - u * 0.78) + 0.32) * (0.94 + rng() * 0.12) * cardScale;
+          const wid = (1.16 * (1.0 - u * 0.68) + 0.30) * (0.94 + rng() * 0.12) * cardScale;
+          const droop = 0.42 * (1.0 - u * 0.92);
+          const twist = (rng() - 0.5) * 0.20;
+          const tint = 0.85 + u * 0.15;
+
+          const startOffset = Math.max(-0.02, tc.r * 0.45 - 0.04);
+          const card = makeBoughFrondCard(wid, len, droop, twist, tint, startOffset);
+          card.rotateX(0.14 - u * 0.22);
+          card.rotateY(ang);
+          card.translate(tc.x, y, tc.z);
+
+          card.computeVertexNormals();
+          const pos = card.attributes.position;
+          const norm = card.attributes.normal;
+          for (let v = 0; v < pos.count; v++) {
+            tmpV.fromBufferAttribute(pos, v);
+            radialN.subVectors(tmpV, crownCenter);
+            radialN.y = Math.max(0.35, radialN.y * 0.85 + 1.2);
+            radialN.normalize();
+            origN.fromBufferAttribute(norm, v);
+            origN.lerp(radialN, 0.72).normalize();
+            norm.setXYZ(v, origN.x, origN.y, origN.z);
+          }
+          parts.push(card);
+        }
+
+        const apex = getPineTrunkCenter(5.38 * hScale);
+        for (let k = 0; k < 3; k++) {
+          const ang = k * ((Math.PI * 2) / 3) + 0.4;
+          const tipCard = makeBoughFrondCard(0.32 * cardScale, 0.46 * cardScale, -0.24, 0, 1.0, -0.01);
+          tipCard.rotateX(-0.56);
+          tipCard.rotateY(ang);
+          tipCard.translate(apex.x, 5.36 * hScale + k * 0.04, apex.z);
+          tipCard.computeVertexNormals();
+          parts.push(tipCard);
+        }
+
+        return mergeNonIndexedGeometries(parts);
+      }
+
+      // Shared Broadleaf Skeleton (primary limbs + secondary twigs + foliage anchors)
+      let cachedBroadleafSkeleton = null;
+      function getBroadleafSkeleton() {
+        if (cachedBroadleafSkeleton) return cachedBroadleafSkeleton;
+        const rng = mulberry32(7741);
+        const hScale = state.treeHeightScale;
+        const crownLift = 0.75 + 0.25 * hScale;
+        const branches = [];
+        const anchors = [];
+
+        const trunkTopY = 2.48 * hScale;
+        const trunkTop = new THREE.Vector3(0.16, trunkTopY, 0.09);
+        const primaryDefs = [
+          { ang: 0.18, elev: 0.62, len: 1.55, r0: 0.145, r1: 0.068, yStart: 2.38 * hScale },
+          { ang: 1.26, elev: 0.74, len: 1.48, r0: 0.135, r1: 0.064, yStart: 2.45 * hScale },
+          { ang: 2.30, elev: 0.58, len: 1.62, r0: 0.148, r1: 0.068, yStart: 2.35 * hScale },
+          { ang: 3.38, elev: 0.72, len: 1.50, r0: 0.138, r1: 0.064, yStart: 2.46 * hScale },
+          { ang: 4.45, elev: 0.64, len: 1.58, r0: 0.142, r1: 0.066, yStart: 2.40 * hScale },
+          { ang: 5.48, elev: 0.88, len: 1.65, r0: 0.132, r1: 0.060, yStart: 2.48 * hScale }
+        ];
+
+        primaryDefs.forEach((p, pi) => {
+          const start = new THREE.Vector3(trunkTop.x * (p.yStart / trunkTopY), p.yStart, trunkTop.z * (p.yStart / trunkTopY));
+          const horiz = Math.cos(p.elev) * p.len;
+          const end = new THREE.Vector3(
+            start.x + Math.cos(p.ang) * horiz,
+            start.y + Math.sin(p.elev) * p.len * crownLift,
+            start.z + Math.sin(p.ang) * horiz
+          );
+          branches.push({ start, end, r0: p.r0, r1: p.r1, isPrimary: true, bendX: (rng() - 0.5) * 0.08, bendZ: (rng() - 0.5) * 0.08 });
+
+          // Anchor on upper primary fork
+          anchors.push({ pos: end.clone(), dir: end.clone().sub(start).normalize(), scale: 1.02 });
+
+          // 3 forked secondary twigs per primary limb
+          for (let j = 0; j < 3; j++) {
+            const tAttach = j === 0 ? 0.62 : 0.94;
+            const tStart = start.clone().lerp(end, tAttach);
+            const subAng = p.ang + (j - 1) * 0.68 + (rng() - 0.5) * 0.18;
+            const subElev = Math.min(1.22, p.elev + (j === 1 ? 0.28 : 0.06) + (rng() - 0.5) * 0.16);
+            const subLen = (0.76 + rng() * 0.34) * (pi === 5 ? 0.92 : 1.0);
+            const subHoriz = Math.cos(subElev) * subLen;
+            const tEnd = new THREE.Vector3(
+              tStart.x + Math.cos(subAng) * subHoriz,
+              tStart.y + Math.sin(subElev) * subLen * crownLift,
+              tStart.z + Math.sin(subAng) * subHoriz
+            );
+            branches.push({ start: tStart, end: tEnd, r0: p.r1 * 0.86, r1: 0.022, isPrimary: false, bendX: 0, bendZ: 0 });
+            anchors.push({ pos: tEnd.clone(), dir: tEnd.clone().sub(tStart).normalize(), scale: 0.94 + rng() * 0.18 });
+            anchors.push({ pos: tStart.clone().lerp(tEnd, 0.58), dir: tEnd.clone().sub(tStart).normalize(), scale: 0.84 });
+          }
+        });
+
+        // Crown core anchor
+        anchors.push({ pos: new THREE.Vector3(0.16, trunkTopY + 1.87 * crownLift, 0.09), dir: new THREE.Vector3(0, 1, 0), scale: 1.12 });
+
+        cachedBroadleafSkeleton = { branches, anchors, crownCenterY: trunkTopY + 1.37 * crownLift, trunkTopY };
+        return cachedBroadleafSkeleton;
+      }
+
+      function createBroadleafTrunkGeometry() {
+        const parts = [];
+        const thick = state.trunkThickness;
+        const hScale = state.treeHeightScale;
+        const mainTrunk = buildTaperedBranchSegment(0.35 * thick, 0.16 * thick, 2.55 * hScale, 10, 6, 0.16, 0.09, 0.78, true);
+        parts.push(mainTrunk);
+
+        const skeleton = getBroadleafSkeleton();
+        const upAxis = new THREE.Vector3(0, 1, 0);
+        const dir = new THREE.Vector3();
+        const quat = new THREE.Quaternion();
+        const rotMat = new THREE.Matrix4();
+
+        skeleton.branches.forEach((b) => {
+          dir.subVectors(b.end, b.start);
+          const len = dir.length();
+          if (len < 0.05) return;
+          const seg = buildTaperedBranchSegment(
+            b.r0 * thick,
+            b.r1 * thick,
+            len,
+            b.isPrimary ? 6 : 5,
+            b.isPrimary ? 3 : 2,
+            b.bendX || 0,
+            b.bendZ || 0,
+            0,
+            true
+          );
+          quat.setFromUnitVectors(upAxis, dir.clone().normalize());
+          rotMat.makeRotationFromQuaternion(quat);
+          seg.applyMatrix4(rotMat);
+          seg.translate(b.start.x, b.start.y, b.start.z);
+          seg.computeVertexNormals();
+          parts.push(seg);
+        });
+
+        return mergeNonIndexedGeometries(parts);
+      }
+
+      function createBroadleafCanopyGeometry() {
+        const parts = [];
+        const rng = mulberry32(9127);
+        const skeleton = getBroadleafSkeleton();
+        const crownCenter = new THREE.Vector3(0.16, skeleton.crownCenterY, 0.09);
+        const tmpV = new THREE.Vector3();
+        const radialN = new THREE.Vector3();
+        const origN = new THREE.Vector3();
+        const zAxis = new THREE.Vector3(0, 0, 1);
+        const quat = new THREE.Quaternion();
+        const rotMat = new THREE.Matrix4();
+
+        skeleton.anchors.forEach((anchor) => {
+          const outward = anchor.pos.clone().sub(crownCenter);
+          if (outward.lengthSq() < 0.01) outward.set(0, 1, 0);
+          outward.normalize();
+
+          const subCards = [
+            { offset: new THREE.Vector3(0, 0.02, 0), tilt: new THREE.Vector3(0, 0.25, 0), size: 1.38 },
+            { offset: outward.clone().multiplyScalar(0.12).add(new THREE.Vector3((rng() - 0.5) * 0.22, 0.08, (rng() - 0.5) * 0.22)), tilt: new THREE.Vector3(0.35, 0.15, -0.25), size: 1.24 }
+          ];
+
+          subCards.forEach((sc) => {
+            const cardSize = sc.size * anchor.scale * (0.68 + state.foliageDensity * 0.32);
+            const g = new THREE.PlaneGeometry(cardSize, cardSize, 2, 2);
+            const pos = g.attributes.position;
+            const colors = new Float32Array(pos.count * 3);
+
+            // Slight dome curvature so cards look volumetric
+            for (let i = 0; i < pos.count; i++) {
+              const px = pos.getX(i);
+              const py = pos.getY(i);
+              const r2 = (px * px + py * py) / (cardSize * cardSize * 0.25);
+              pos.setZ(i, (1.0 - r2) * cardSize * 0.14);
+            }
+
+            const normalDir = outward.clone().add(sc.tilt).normalize();
+            quat.setFromUnitVectors(zAxis, normalDir);
+            rotMat.makeRotationFromQuaternion(quat);
+            g.applyMatrix4(rotMat);
+            g.rotateZ(rng() * Math.PI * 2);
+
+            const cx = anchor.pos.x + sc.offset.x;
+            const cy = anchor.pos.y + sc.offset.y;
+            const cz = anchor.pos.z + sc.offset.z;
+            g.translate(cx, cy, cz);
+            g.computeVertexNormals();
+
+            const norm = g.attributes.normal;
+            for (let i = 0; i < pos.count; i++) {
+              tmpV.fromBufferAttribute(pos, i);
+              radialN.subVectors(tmpV, crownCenter);
+              radialN.y = Math.max(0.18, radialN.y + 0.65);
+              radialN.normalize();
+              origN.fromBufferAttribute(norm, i);
+              origN.lerp(radialN, 0.78).normalize();
+              norm.setXYZ(i, origN.x, origN.y, origN.z);
+
+              const hTint = 0.72 + Math.max(0, Math.min(0.24, (tmpV.y - skeleton.trunkTopY) * 0.11));
+              colors[i * 3] = hTint;
+              colors[i * 3 + 1] = hTint;
+              colors[i * 3 + 2] = hTint;
+            }
+            g.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+            parts.push(g.index ? g.toNonIndexed() : g);
+          });
+        });
+
+        return mergeNonIndexedGeometries(parts);
+      }
+
+      function createRockGeometry() {
+        const geo = new THREE.DodecahedronGeometry(0.85, 2);
+        const pos = geo.attributes.position;
+        for (let i = 0; i < pos.count; i++) {
+          const x = pos.getX(i);
+          const y = pos.getY(i);
+          const z = pos.getZ(i);
+          const n = fbm2D(x * 1.8 + y * 0.7, z * 1.8 - y * 0.5, 421, 3);
+          const s = 0.85 + n * 0.28;
+          pos.setXYZ(i, x * s * 1.15, Math.max(-0.35, y * s * 0.72), z * s);
+        }
+        geo.computeVertexNormals();
+        return geo.index ? geo.toNonIndexed() : geo;
+      }
+
+      const sharedGeos = {
+        pineTrunk: createPineTrunkGeometry(),
+        pineFoliage: createPineFoliageGeometry(),
+        broadTrunk: createBroadleafTrunkGeometry(),
+        broadCanopy: createBroadleafCanopyGeometry(),
+        rock: createRockGeometry()
+      };
+
+      function rebuildTreeGeometries() {
+        cachedBroadleafSkeleton = null;
+        sharedGeos.pineTrunk.dispose();
+        sharedGeos.pineFoliage.dispose();
+        sharedGeos.broadTrunk.dispose();
+        sharedGeos.broadCanopy.dispose();
+        sharedGeos.pineTrunk = createPineTrunkGeometry();
+        sharedGeos.pineFoliage = createPineFoliageGeometry();
+        sharedGeos.broadTrunk = createBroadleafTrunkGeometry();
+        sharedGeos.broadCanopy = createBroadleafCanopyGeometry();
+      }
+
+      // -----------------------------------------------------------------------
+      // 7. Forest Scene Assembly (Terrain, Flat 0° Mud Puddles, Trees, Rocks)
+      // -----------------------------------------------------------------------
+      const forestGroup = new THREE.Group();
+      scene.add(forestGroup);
+
+      let terrainMesh = null;
+      let mudSurfaceMesh = null;
+      let forestInstances = {
+        pineTrunk: null,
+        pineFoliage: null,
+        broadTrunk: null,
+        broadCanopy: null,
+        rocks: null
+      };
+      let treeRecords = { pines: [], broads: [] };
+      let rockRecords = [];
+
+      function buildTerrainMesh() {
+        const geo = new THREE.PlaneGeometry(TERRAIN_SIZE, TERRAIN_SIZE, TERRAIN_SEGS, TERRAIN_SEGS);
+        geo.rotateX(-Math.PI * 0.5);
+        const pos = geo.attributes.position;
+        for (let i = 0; i < pos.count; i++) {
+          const x = pos.getX(i);
+          const z = pos.getZ(i);
+          pos.setY(i, getTerrainHeight(x, z));
+        }
+        geo.computeVertexNormals();
+        const mat = new THREE.MeshStandardMaterial({
+          map: sceneTextures.terrain,
+          roughness: 0.92,
+          metalness: 0.02
+        });
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.name = "Forest_Terrain";
+        mesh.receiveShadow = true;
+        return mesh;
+      }
+
+      // Flat 1:1 square mud puddle surfaces locked strictly to 0° horizontal angle & in-bounds
+      function buildMudPuddlesMesh() {
+        const sites = getMudPuddleSites();
+        if (sites.length === 0) return null;
+
+        const segs = Math.max(4, Math.min(128, state.mudSubdiv * 4));
+        const parts = [];
+        const uvScale = Math.max(0.5, state.groundTiling / 8.0);
+
+        sites.forEach((s) => {
+          const side = s.halfSide * 2.0;
+          const g = new THREE.PlaneGeometry(side, side, segs, segs);
+          g.rotateX(-Math.PI * 0.5);
+          const pos = g.attributes.position;
+          const norm = g.attributes.normal;
+          const uv = g.attributes.uv;
+
+          for (let i = 0; i < pos.count; i++) {
+            const x = s.x + pos.getX(i);
+            const z = s.z + pos.getZ(i);
+            pos.setXYZ(i, x, s.waterY, z); // Exact 0° level plane
+            norm.setXYZ(i, 0, 1, 0);       // Exact upward normal
+            if (uv) {
+              uv.setXY(i, uv.getX(i) * uvScale, uv.getY(i) * uvScale);
+            }
+          }
+          parts.push(g.index ? g.toNonIndexed() : g);
+        });
+
+        const merged = mergeNonIndexedGeometries(parts);
+        const mat = new THREE.MeshStandardMaterial({
+          map: sceneTextures.mud,
+          bumpMap: sceneTextures.mudBump,
+          bumpScale: 0.035,
+          roughness: 0.22,
+          metalness: 0.08
+        });
+        const mesh = new THREE.Mesh(merged, mat);
+        mesh.name = "Mud_Puddles_Surface";
+        mesh.receiveShadow = true;
+        return mesh;
+      }
+
+      function clearForestGroup() {
+        while (forestGroup.children.length > 0) {
+          const child = forestGroup.children[0];
+          forestGroup.remove(child);
+          if (child.geometry && child === terrainMesh) child.geometry.dispose();
+          if (child.geometry && child === mudSurfaceMesh) child.geometry.dispose();
+          if (child.material) {
+            if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
+            else child.material.dispose();
+          }
+        }
+        terrainMesh = null;
+        mudSurfaceMesh = null;
+        forestInstances = { pineTrunk: null, pineFoliage: null, broadTrunk: null, broadCanopy: null, rocks: null };
+      }
+
+      function buildForest() {
+        rebuildProceduralTextures(false);
+        clearForestGroup();
+
+        terrainMesh = buildTerrainMesh();
+        forestGroup.add(terrainMesh);
+
+        mudSurfaceMesh = buildMudPuddlesMesh();
+        if (mudSurfaceMesh) forestGroup.add(mudSurfaceMesh);
+
+        const rng = mulberry32(state.seed + 19);
+        const sites = getMudPuddleSites();
+        const placedTrees = [];
+        treeRecords = { pines: [], broads: [] };
+        rockRecords = [];
+
+        const targetTrees = Math.round(18 + (state.density / 100) * 145);
+        const maxAttempts = targetTrees * 24;
+        const halfLimit = TERRAIN_SIZE * 0.5 - 4.0;
+
+        for (let attempt = 0; attempt < maxAttempts && placedTrees.length < targetTrees; attempt++) {
+          const x = (rng() - 0.5) * halfLimit * 2;
+          const z = (rng() - 0.5) * halfLimit * 2;
+
+          // Keep central clearing open and keep trees off the winding footpath
+          if (Math.hypot(x, z) < 5.6) continue;
+          const { distPath } = getTerrainFeatures(x, z);
+          if (distPath < state.pathWidth * 0.5 + 1.85) continue;
+
+          // Never generate trees over mud puddles or crater rims
+          let nearPuddle = false;
+          for (let i = 0; i < sites.length; i++) {
+            const s = sites[i];
+            if (Math.hypot(x - s.x, z - s.z) < s.craterR + 2.1) {
+              nearPuddle = true;
+              break;
+            }
+          }
+          if (nearPuddle) continue;
+
+          const isPine = rng() < state.pineRatio;
+          const baseScale = 0.78 + rng() * 0.62;
+          const sx = baseScale * (0.92 + rng() * 0.18) * state.canopySpread;
+          const sy = baseScale * (0.94 + rng() * 0.12);
+          const sz = baseScale * (0.92 + rng() * 0.18) * state.canopySpread;
+          const canopyR = (isPine ? 2.15 : 2.35) * Math.max(sx, sz) * state.treeSpacing;
+
+          // Enforce canopy-to-canopy clearance so leaves from neighboring trees never collide
+          let collides = false;
+          for (let i = 0; i < placedTrees.length; i++) {
+            const other = placedTrees[i];
+            if (Math.hypot(x - other.x, z - other.z) < canopyR + other.canopyR) {
+              collides = true;
+              break;
+            }
+          }
+          if (collides) continue;
+          placedTrees.push({ x, z, canopyR });
+
+          const y = getTerrainHeight(x, z) - 0.06;
+          const rotY = rng() * Math.PI * 2;
+          const leanX = (rng() - 0.5) * 0.045;
+          const leanZ = (rng() - 0.5) * 0.045;
+          const phase = rng() * Math.PI * 2;
+
+          const rec = { x, y, z, sx, sy, sz, rotY, leanX, leanZ, phase };
+          if (isPine) treeRecords.pines.push(rec);
+          else treeRecords.broads.push(rec);
+        }
+
+        // Place weathered forest rocks on slopes, clearings, and along trails
+        const targetRocks = Math.round(12 + (state.density / 100) * 34);
+        for (let attempt = 0; attempt < targetRocks * 16 && rockRecords.length < targetRocks; attempt++) {
+          const x = (rng() - 0.5) * (halfLimit - 2) * 2;
+          const z = (rng() - 0.5) * (halfLimit - 2) * 2;
+
+          let tooClose = false;
+          for (let i = 0; i < sites.length; i++) {
+            const s = sites[i];
+            if (Math.hypot(x - s.x, z - s.z) < s.craterR + 1.2) {
+              tooClose = true;
+              break;
+            }
+          }
+          if (tooClose) continue;
+
+          for (let i = 0; i < placedTrees.length; i++) {
+            if (Math.hypot(x - placedTrees[i].x, z - placedTrees[i].z) < 1.35) {
+              tooClose = true;
+              break;
+            }
+          }
+          if (tooClose) continue;
+
+          const { pathMask } = getTerrainFeatures(x, z);
+          if (pathMask > 0.65) continue;
+
+          const rScale = 0.45 + rng() * 1.15;
+          rockRecords.push({
+            x,
+            y: getTerrainHeight(x, z) - 0.08 * rScale,
+            z,
+            sx: rScale * (0.85 + rng() * 0.45),
+            sy: rScale * (0.65 + rng() * 0.35),
+            sz: rScale * (0.85 + rng() * 0.45),
+            rotY: rng() * Math.PI * 2,
+            rotX: (rng() - 0.5) * 0.25,
+            rotZ: (rng() - 0.5) * 0.25
+          });
+        }
+
+        const forestBarkMat = new THREE.MeshStandardMaterial({
+          map: sceneTextures.bark,
+          bumpMap: sceneTextures.barkBump,
+          bumpScale: 0.04,
+          roughness: 0.88,
+          metalness: 0.02
+        });
+
+        const forestPineMat = new THREE.MeshStandardMaterial({
+          map: sceneTextures.pine,
+          alphaTest: 0.38,
+          side: THREE.DoubleSide,
+          vertexColors: true,
+          roughness: 0.78,
+          metalness: 0.01
+        });
+
+        const forestBroadleafMat = new THREE.MeshStandardMaterial({
+          map: sceneTextures.broadleaf,
+          alphaTest: 0.38,
+          side: THREE.DoubleSide,
+          vertexColors: true,
+          roughness: 0.72,
+          metalness: 0.01
+        });
+
+        const forestRockMat = new THREE.MeshStandardMaterial({
+          map: sceneTextures.rock,
+          bumpMap: sceneTextures.rockBump,
+          bumpScale: 0.045,
+          roughness: 0.86,
+          metalness: 0.04
+        });
+
+        const dummy = new THREE.Object3D();
+
+        if (treeRecords.pines.length > 0) {
+          const pTrunkInst = new THREE.InstancedMesh(sharedGeos.pineTrunk, forestBarkMat, treeRecords.pines.length);
+          const pLeafInst = new THREE.InstancedMesh(sharedGeos.pineFoliage, forestPineMat, treeRecords.pines.length);
+          pTrunkInst.name = "Pine_Trunks";
+          pLeafInst.name = "Pine_Foliage";
+          pTrunkInst.castShadow = true;
+          pTrunkInst.receiveShadow = true;
+          pLeafInst.castShadow = true;
+          pLeafInst.receiveShadow = true;
+
+          treeRecords.pines.forEach((t, idx) => {
+            dummy.position.set(t.x, t.y, t.z);
+            dummy.rotation.set(t.leanX, t.rotY, t.leanZ);
+            dummy.scale.set(t.sx, t.sy, t.sz);
+            dummy.updateMatrix();
+            pTrunkInst.setMatrixAt(idx, dummy.matrix);
+            pLeafInst.setMatrixAt(idx, dummy.matrix);
+          });
+          pTrunkInst.instanceMatrix.needsUpdate = true;
+          pLeafInst.instanceMatrix.needsUpdate = true;
+          forestGroup.add(pTrunkInst, pLeafInst);
+          forestInstances.pineTrunk = pTrunkInst;
+          forestInstances.pineFoliage = pLeafInst;
+        }
+
+        if (treeRecords.broads.length > 0) {
+          const bTrunkInst = new THREE.InstancedMesh(sharedGeos.broadTrunk, forestBarkMat, treeRecords.broads.length);
+          const bCanopyInst = new THREE.InstancedMesh(sharedGeos.broadCanopy, forestBroadleafMat, treeRecords.broads.length);
+          bTrunkInst.name = "Broadleaf_Trunks";
+          bCanopyInst.name = "Broadleaf_Canopy";
+          bTrunkInst.castShadow = true;
+          bTrunkInst.receiveShadow = true;
+          bCanopyInst.castShadow = true;
+          bCanopyInst.receiveShadow = true;
+
+          treeRecords.broads.forEach((t, idx) => {
+            dummy.position.set(t.x, t.y, t.z);
+            dummy.rotation.set(t.leanX, t.rotY, t.leanZ);
+            dummy.scale.set(t.sx, t.sy, t.sz);
+            dummy.updateMatrix();
+            bTrunkInst.setMatrixAt(idx, dummy.matrix);
+            bCanopyInst.setMatrixAt(idx, dummy.matrix);
+          });
+          bTrunkInst.instanceMatrix.needsUpdate = true;
+          bCanopyInst.instanceMatrix.needsUpdate = true;
+          forestGroup.add(bTrunkInst, bCanopyInst);
+          forestInstances.broadTrunk = bTrunkInst;
+          forestInstances.broadCanopy = bCanopyInst;
+        }
+
+        if (rockRecords.length > 0) {
+          const rockInst = new THREE.InstancedMesh(sharedGeos.rock, forestRockMat, rockRecords.length);
+          rockInst.name = "Forest_Rocks";
+          rockInst.castShadow = true;
+          rockInst.receiveShadow = true;
+          rockRecords.forEach((r, idx) => {
+            dummy.position.set(r.x, r.y, r.z);
+            dummy.rotation.set(r.rotX, r.rotY, r.rotZ);
+            dummy.scale.set(r.sx, r.sy, r.sz);
+            dummy.updateMatrix();
+            rockInst.setMatrixAt(idx, dummy.matrix);
+          });
+          rockInst.instanceMatrix.needsUpdate = true;
+          forestGroup.add(rockInst);
+          forestInstances.rocks = rockInst;
+        }
+
+        document.getElementById("seed-readout").textContent =
+          `Seed #${state.seed} \u00b7 ${treeRecords.pines.length + treeRecords.broads.length} trees`;
+      }
+
+      // -----------------------------------------------------------------------
+      // 8. Gemini AI Seamless Texture Generator
+      // -----------------------------------------------------------------------
+      function setAiStatus(msg) {
+        const el = document.getElementById("ai-status");
+        if (el) el.textContent = msg;
+      }
+
+      function imageDataUrlToSeamlessCanvasTexture(dataUrl, targetKey) {
+        return new Promise((resolve, reject) => {
+          const img = new Image();
+          img.crossOrigin = "anonymous";
+          img.onload = () => {
+            try {
+              const size = 1024;
+              const canvas = document.createElement("canvas");
+              canvas.width = size;
+              canvas.height = size;
+              const ctx = canvas.getContext("2d");
+              ctx.drawImage(img, 0, 0, size, size);
+
+              // Preserve alpha cutout silhouettes for foliage targets
+              if (targetKey === "pine" || targetKey === "broadleaf") {
+                const maskData = alphaMaskCache[targetKey];
+                if (maskData && maskData.length === 512 * 512 * 4) {
+                  const dst = ctx.getImageData(0, 0, size, size);
+                  const d = dst.data;
+                  for (let y = 0; y < size; y++) {
+                    const sy = Math.min(511, Math.floor((y / size) * 512));
+                    for (let x = 0; x < size; x++) {
+                      const sx = Math.min(511, Math.floor((x / size) * 512));
+                      const a = maskData[(sy * 512 + sx) * 4 + 3];
+                      d[(y * size + x) * 4 + 3] = a;
+                    }
+                  }
+                  ctx.putImageData(dst, 0, 0);
+                  applyAlphaColorBleed(canvas, 48, 92, 42, 10);
+                }
+                const tex = new THREE.CanvasTexture(canvas);
+                tex.wrapS = THREE.ClampToEdgeWrapping;
+                tex.wrapT = THREE.ClampToEdgeWrapping;
+                tex.anisotropy = 8;
+                tex.encoding = THREE.sRGBEncoding;
+                tex.needsUpdate = true;
+                resolve({ tex, canvas });
+                return;
+              }
+
+              // Variance-preserving periodic wrap blending so edges tile seamlessly
+              const imgData = ctx.getImageData(0, 0, size, size);
+              const src = imgData.data;
+              const out = new Uint8ClampedArray(src.length);
+              const blendBand = Math.floor(size * 0.14);
+
+              for (let y = 0; y < size; y++) {
+                const vBlend =
+                  y < blendBand
+                    ? 0.5 * (1 - Math.cos((Math.PI * (blendBand - y)) / blendBand))
+                    : y > size - 1 - blendBand
+                    ? 0.5 * (1 - Math.cos((Math.PI * (y - (size - 1 - blendBand))) / blendBand))
+                    : 0;
+                const wy = (y + size / 2) % size;
+
+                for (let x = 0; x < size; x++) {
+                  const uBlend =
+                    x < blendBand
+                      ? 0.5 * (1 - Math.cos((Math.PI * (blendBand - x)) / blendBand))
+                      : x > size - 1 - blendBand
+                      ? 0.5 * (1 - Math.cos((Math.PI * (x - (size - 1 - blendBand))) / blendBand))
+                      : 0;
+                  const wx = (x + size / 2) % size;
+
+                  const i0 = (y * size + x) * 4;
+                  const iX = (y * size + wx) * 4;
+                  const iY = (wy * size + x) * 4;
+                  const iXY = (wy * size + wx) * 4;
+
+                  for (let c = 0; c < 3; c++) {
+                    const topMix = src[i0 + c] * (1 - uBlend) + src[iX + c] * uBlend;
+                    const botMix = src[iY + c] * (1 - uBlend) + src[iXY + c] * uBlend;
+                    out[i0 + c] = topMix * (1 - vBlend) + botMix * vBlend;
+                  }
+                  out[i0 + 3] = 255;
+                }
+              }
+
+              imgData.data.set(out);
+              ctx.putImageData(imgData, 0, 0);
+
+              const tex = new THREE.CanvasTexture(canvas);
+              tex.wrapS = THREE.RepeatWrapping;
+              tex.wrapT = THREE.RepeatWrapping;
+              tex.repeat.set(state.groundTiling, state.groundTiling);
+              tex.anisotropy = 8;
+              tex.encoding = THREE.sRGBEncoding;
+              tex.needsUpdate = true;
+              resolve({ tex, canvas });
+            } catch (err) {
+              reject(err);
+            }
+          };
+          img.onerror = () => reject(new Error("Failed to load generated image data"));
+          img.src = dataUrl;
+        });
+      }
+
+      async function fetchGeminiTextureImage(promptText, keyToUse) {
+        const models = ["gemini-3.1-flash-image", "gemini-3.1-flash-lite-image"];
+        let lastErr = null;
+
+        for (const model of models) {
+          const baseUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+          const url = keyToUse ? `${baseUrl}?key=${encodeURIComponent(keyToUse)}` : baseUrl;
+          const body = {
+            contents: [{ role: "user", parts: [{ text: promptText }] }],
+            generationConfig: {
+              responseModalities: ["IMAGE"],
+              imageConfig: { aspectRatio: "1:1" }
+            }
+          };
+
+          let attempt = 0;
+          while (attempt < 3) {
+            try {
+              const res = await fetch(url, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(body)
+              });
+              if (!res.ok) {
+                const errText = await res.text().catch(() => "");
+                throw new Error(`HTTP ${res.status}${errText ? `: ${errText.slice(0, 120)}` : ""}`);
+              }
+              const json = await res.json();
+              const parts = json?.candidates?.[0]?.content?.parts || [];
+              for (const part of parts) {
+                const inline = part.inlineData || part.inline_data;
+                if (inline && inline.data) {
+                  const mime = inline.mimeType || inline.mime_type || "image/png";
+                  return `data:${mime};base64,${inline.data}`;
+                }
+              }
+              throw new Error("No image bytes in Gemini response");
+            } catch (err) {
+              lastErr = err;
+              attempt++;
+              if (attempt < 3) {
+                await new Promise((r) => setTimeout(r, 600 * Math.pow(2, attempt - 1)));
+              }
+            }
+          }
+        }
+        throw lastErr || new Error("Gemini texture generation failed");
+      }
+
+      async function handleAiGenerate() {
+        const btn = document.getElementById("ai-generate-btn");
+        const target = document.getElementById("ai-target-select").value;
+        const customDesc = document.getElementById("ai-prompt-input").value.trim();
+        const keyInput = document.getElementById("ai-api-key").value.trim();
+        const activeKey = keyInput || apiKey;
+
+        const basePrompt = AI_TARGET_PROMPTS[target] || AI_TARGET_PROMPTS.terrain;
+        const fullPrompt = customDesc ? `${basePrompt}. Style details: ${customDesc}` : basePrompt;
+
+        btn.disabled = true;
+        btn.textContent = "Generating...";
+        setAiStatus("Synthesizing seamless texture via Gemini...");
+
+        try {
+          const dataUrl = await fetchGeminiTextureImage(fullPrompt, activeKey);
+          const { tex, canvas } = await imageDataUrlToSeamlessCanvasTexture(dataUrl, target);
+
+          if (target === "terrain" || target === "path") {
+            customAiTextures[target] = canvas;
+            if (tex && typeof tex.dispose === "function") tex.dispose();
+            sceneTextures.terrain = createTerrainTexture(state.seed);
+            if (terrainMesh && terrainMesh.material) {
+              terrainMesh.material.map = sceneTextures.terrain;
+              terrainMesh.material.needsUpdate = true;
+            }
+          } else {
+            if (customAiTextures[target] && typeof customAiTextures[target].dispose === "function") {
+              customAiTextures[target].dispose();
+            }
+            customAiTextures[target] = tex;
+            sceneTextures[target] = tex;
+            buildForest();
+          }
+
+          setAiStatus(`Applied AI ${target} texture.`);
+          showToast(`AI ${target} texture ready!`);
+        } catch (err) {
+          console.error("AI Texture error:", err);
+          setAiStatus(`Error: ${err.message}`);
+          showToast(`Texture generation failed (${err.message})`);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "Generate Texture";
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // 9. Scene Export (.GLB, Binary .FBX 7.4 & .ZIP)
+      // -----------------------------------------------------------------------
+      function downloadBlob(blob, filename) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+      }
+
+      function expandInstancedMeshToGroup(instMesh, matFactory, targetGroup) {
+        if (!instMesh || instMesh.count === 0) return;
+        const dummy = new THREE.Object3D();
+        const mat4 = new THREE.Matrix4();
+        const count = Math.min(instMesh.count, 180);
+        const sharedMat = matFactory();
+
+        for (let i = 0; i < count; i++) {
+          instMesh.getMatrixAt(i, mat4);
+          dummy.matrix.copy(mat4);
+          dummy.matrix.decompose(dummy.position, dummy.quaternion, dummy.scale);
+          const partGeo = instMesh.geometry.clone();
+          partGeo.applyMatrix4(mat4);
+          const partMesh = new THREE.Mesh(partGeo, sharedMat);
+          partMesh.name = `${instMesh.name}_${i}`;
+          targetGroup.add(partMesh);
+        }
+      }
+
+      function buildExportableSceneGroup() {
+        const group = new THREE.Group();
+        group.name = `Sylvan_Grove_Seed_${state.seed}`;
+
+        if (terrainMesh) {
+          const tGeo = terrainMesh.geometry.clone();
+          const tMat = new THREE.MeshStandardMaterial({
+            map: sceneTextures.terrain,
+            roughness: 0.92,
+            metalness: 0.02
+          });
+          const tMesh = new THREE.Mesh(tGeo, tMat);
+          tMesh.name = "Forest_Terrain";
+          group.add(tMesh);
+        }
+
+        if (mudSurfaceMesh) {
+          const mGeo = mudSurfaceMesh.geometry.clone();
+          const mMat = new THREE.MeshStandardMaterial({
+            map: sceneTextures.mud,
+            roughness: 0.24,
+            metalness: 0.06
+          });
+          const mMesh = new THREE.Mesh(mGeo, mMat);
+          mMesh.name = "Mud_Puddles_Surface";
+          group.add(mMesh);
+        }
+
+        const makeBarkMat = () =>
+          new THREE.MeshStandardMaterial({ map: sceneTextures.bark, roughness: 0.88, metalness: 0.02 });
+        const makePineMat = () =>
+          new THREE.MeshStandardMaterial({
+            map: sceneTextures.pine,
+            alphaTest: 0.38,
+            side: THREE.DoubleSide,
+            vertexColors: true,
+            roughness: 0.78
+          });
+        const makeBroadMat = () =>
+          new THREE.MeshStandardMaterial({
+            map: sceneTextures.broadleaf,
+            alphaTest: 0.38,
+            side: THREE.DoubleSide,
+            vertexColors: true,
+            roughness: 0.72
+          });
+        const makeRockMat = () =>
+          new THREE.MeshStandardMaterial({ map: sceneTextures.rock, roughness: 0.86, metalness: 0.04 });
+
+        expandInstancedMeshToGroup(forestInstances.pineTrunk, makeBarkMat, group);
+        expandInstancedMeshToGroup(forestInstances.pineFoliage, makePineMat, group);
+        expandInstancedMeshToGroup(forestInstances.broadTrunk, makeBarkMat, group);
+        expandInstancedMeshToGroup(forestInstances.broadCanopy, makeBroadMat, group);
+        expandInstancedMeshToGroup(forestInstances.rocks, makeRockMat, group);
+
+        return group;
+      }
+
+      function exportGLB() {
+        if (!THREE.GLTFExporter) {
+          showToast("GLTFExporter not available.");
+          return;
+        }
+        showToast("Exporting .GLB scene...");
+        const expGroup = buildExportableSceneGroup();
+        const exporter = new THREE.GLTFExporter();
+        exporter.parse(
+          expGroup,
+          (result) => {
+            expGroup.children.forEach((m) => {
+              if (m.geometry) m.geometry.dispose();
+              if (m.material) m.material.dispose();
+            });
+            const blob = new Blob([result], { type: "model/gltf-binary" });
+            downloadBlob(blob, `sylvan_grove_${state.seed}.glb`);
+            showToast("Exported .GLB successfully!");
+          },
+          (err) => {
+            console.error("GLB export error:", err);
+            showToast(`GLB export failed: ${err.message || err}`);
+          },
+          { binary: true }
+        );
+      }
+
+      async function exportFBX() {
+        showToast("Building Binary .FBX 7.4 export...");
+        try {
+          const expGroup = buildExportableSceneGroup();
+          const enc = new TextEncoder();
+
+          // Binary FBX 7.4 property constructors
+          const propI = (v) => ({ t: "I", v: v | 0 });
+          const propL = (v) => ({ t: "L", v: Math.trunc(v) });
+          const propD = (v) => ({ t: "D", v: Number(v) });
+          const propS = (v) => ({ t: "S", v: enc.encode(String(v)) });
+          const propR = (u8) => ({ t: "R", v: u8 });
+          const propDArr = (arr) => ({ t: "d", v: arr instanceof Float64Array ? arr : Float64Array.from(arr) });
+          const propIArr = (arr) => ({ t: "i", v: arr instanceof Int32Array ? arr : Int32Array.from(arr) });
+          const node = (name, props = [], children = []) => ({ name, props, children });
+          const p70 = (pName, t1, t2, flags, ...vals) =>
+            node("P", [propS(pName), propS(t1), propS(t2), propS(flags), ...vals]);
+
+          // Calculate serialized byte length of a property
+          function propSize(p) {
+            switch (p.t) {
+              case "I": return 5;
+              case "L": return 9;
+              case "D": return 9;
+              case "S": return 5 + p.v.length;
+              case "R": return 5 + p.v.length;
+              case "d": return 13 + p.v.length * 8;
+              case "i": return 13 + p.v.length * 4;
+              default: return 1;
+            }
+          }
+
+          // Calculate serialized byte length of a node tree
+          function nodeSize(n) {
+            let pLen = 0;
+            for (let i = 0; i < n.props.length; i++) pLen += propSize(n.props[i]);
+            let cLen = 0;
+            for (let i = 0; i < n.children.length; i++) cLen += nodeSize(n.children[i]);
+            const needsNull = n.children.length > 0 || n.props.length === 0;
+            n._pLen = pLen;
+            n._size = 13 + n.name.length + pLen + cLen + (needsNull ? 13 : 0);
+            return n._size;
+          }
+
+          // Build Objects & Connections
+          const objectNodes = [];
+          const connNodes = [];
+          let idCounter = 100000;
+          let geoCount = 0;
+          let modelCount = 0;
+          let matCount = 0;
+          let texCount = 0;
+          let vidCount = 0;
+
+          // Cache embedded textures so shared maps (e.g. bark) are only encoded once
+          const texCache = new Map();
+          async function getOrCreateFbxTexture(threeTex, baseName) {
+            if (!threeTex || !threeTex.image) return null;
+            if (texCache.has(threeTex)) return texCache.get(threeTex);
+            const canvas = threeTex.image;
+            if (typeof canvas.toBlob !== "function") return null;
+
+            const pngBytes = await canvasToUint8Array(canvas);
+            const fileName = `${baseName}.png`;
+            const vidId = idCounter++;
+            const texId = idCounter++;
+            vidCount++;
+            texCount++;
+
+            objectNodes.push(
+              node("Video", [propL(vidId), propS(`${baseName}\x00\x01Video`), propS("Clip")], [
+                node("Type", [propS("Clip")]),
+                node("Properties70", [], [
+                  p70("Path", "KString", "XRefUrl", "", propS(fileName))
+                ]),
+                node("UseMipMap", [propI(0)]),
+                node("Filename", [propS(fileName)]),
+                node("RelativeFilename", [propS(fileName)]),
+                node("Content", [propR(pngBytes)])
+              ])
+            );
+
+            objectNodes.push(
+              node("Texture", [propL(texId), propS(`${baseName}\x00\x01Texture`), propS("")], [
+                node("Type", [propS("TextureVideoClip")]),
+                node("Version", [propI(202)]),
+                node("TextureName", [propS(`${baseName}\x00\x01Texture`)]),
+                node("Properties70", [], [
+                  p70("UseMaterial", "bool", "", "", propI(1))
+                ]),
+                node("Media", [propS(`${baseName}\x00\x01Video`)]),
+                node("FileName", [propS(fileName)]),
+                node("RelativeFilename", [propS(fileName)]),
+                node("ModelUVTranslation", [propD(0), propD(0)]),
+                node("ModelUVScaling", [propD(1), propD(1)]),
+                node("Texture_Alpha_Source", [propS("None")]),
+                node("Cropping", [propI(0), propI(0), propI(0), propI(0)])
+              ])
+            );
+
+            connNodes.push(node("C", [propS("OO"), propL(vidId), propL(texId)]));
+            texCache.set(threeTex, texId);
+            return texId;
+          }
+
+          for (const mesh of expGroup.children) {
+            if (!mesh.isMesh || !mesh.geometry) continue;
+            const geo = mesh.geometry;
+            const posAttr = geo.attributes.position;
+            if (!posAttr || posAttr.count < 3) continue;
+
+            if (!geo.attributes.normal) geo.computeVertexNormals();
+            const normAttr = geo.attributes.normal;
+            const uvAttr = geo.attributes.uv;
+            const idxAttr = geo.index;
+
+            const vertCount = posAttr.count;
+            const verts = new Float64Array(vertCount * 3);
+            const normals = new Float64Array(vertCount * 3);
+            const uvs = new Float64Array(vertCount * 2);
+
+            for (let i = 0; i < vertCount; i++) {
+              verts[i * 3] = posAttr.getX(i);
+              verts[i * 3 + 1] = posAttr.getY(i);
+              verts[i * 3 + 2] = posAttr.getZ(i);
+
+              normals[i * 3] = normAttr.getX(i);
+              normals[i * 3 + 1] = normAttr.getY(i);
+              normals[i * 3 + 2] = normAttr.getZ(i);
+
+              if (uvAttr) {
+                uvs[i * 2] = uvAttr.getX(i);
+                uvs[i * 2 + 1] = uvAttr.getY(i);
+              }
+            }
+
+            // Build triangle indices safely for both indexed (Terrain) and non-indexed meshes
+            const triIndexCount = idxAttr
+              ? Math.floor(idxAttr.count / 3) * 3
+              : Math.floor(vertCount / 3) * 3;
+            const polyVertIndices = new Int32Array(triIndexCount);
+            const uvIndices = new Int32Array(triIndexCount);
+
+            for (let i = 0; i < triIndexCount; i += 3) {
+              const i0 = idxAttr ? idxAttr.getX(i) : i;
+              const i1 = idxAttr ? idxAttr.getX(i + 1) : i + 1;
+              const i2 = idxAttr ? idxAttr.getX(i + 2) : i + 2;
+              polyVertIndices[i] = i0;
+              polyVertIndices[i + 1] = i1;
+              polyVertIndices[i + 2] = -(i2 + 1); // FBX marks end-of-polygon with -(idx + 1)
+              uvIndices[i] = i0;
+              uvIndices[i + 1] = i1;
+              uvIndices[i + 2] = i2;
+            }
+
+            const geoId = idCounter++;
+            const modelId = idCounter++;
+            const matId = idCounter++;
+            geoCount++;
+            modelCount++;
+            matCount++;
+
+            const safeName = mesh.name || `Mesh_${modelCount}`;
+
+            objectNodes.push(
+              node("Geometry", [propL(geoId), propS(`${safeName}\x00\x01Geometry`), propS("Mesh")], [
+                node("Vertices", [propDArr(verts)]),
+                node("PolygonVertexIndex", [propIArr(polyVertIndices)]),
+                node("GeometryVersion", [propI(124)]),
+                node("LayerElementNormal", [propI(0)], [
+                  node("Version", [propI(101)]),
+                  node("Name", [propS("")]),
+                  node("MappingInformationType", [propS("ByVertice")]),
+                  node("ReferenceInformationType", [propS("Direct")]),
+                  node("Normals", [propDArr(normals)])
+                ]),
+                node("LayerElementUV", [propI(0)], [
+                  node("Version", [propI(101)]),
+                  node("Name", [propS("UVMap")]),
+                  node("MappingInformationType", [propS("ByPolygonVertex")]),
+                  node("ReferenceInformationType", [propS("IndexToDirect")]),
+                  node("UV", [propDArr(uvs)]),
+                  node("UVIndex", [propIArr(uvIndices)])
+                ]),
+                node("LayerElementMaterial", [propI(0)], [
+                  node("Version", [propI(101)]),
+                  node("Name", [propS("")]),
+                  node("MappingInformationType", [propS("AllSame")]),
+                  node("ReferenceInformationType", [propS("IndexToDirect")]),
+                  node("Materials", [propIArr([0])])
+                ]),
+                node("Layer", [propI(0)], [
+                  node("Version", [propI(100)]),
+                  node("LayerElement", [], [
+                    node("Type", [propS("LayerElementNormal")]),
+                    node("TypedIndex", [propI(0)])
+                  ]),
+                  node("LayerElement", [], [
+                    node("Type", [propS("LayerElementUV")]),
+                    node("TypedIndex", [propI(0)])
+                  ]),
+                  node("LayerElement", [], [
+                    node("Type", [propS("LayerElementMaterial")]),
+                    node("TypedIndex", [propI(0)])
+                  ])
+                ])
+              ])
+            );
+
+            objectNodes.push(
+              node("Model", [propL(modelId), propS(`${safeName}\x00\x01Model`), propS("Mesh")], [
+                node("Version", [propI(232)]),
+                node("Properties70", [], [
+                  p70("Lcl Translation", "Lcl Translation", "", "A", propD(0), propD(0), propD(0)),
+                  p70("Lcl Rotation", "Lcl Rotation", "", "A", propD(0), propD(0), propD(0)),
+                  p70("Lcl Scaling", "Lcl Scaling", "", "A", propD(1), propD(1), propD(1)),
+                  p70("DefaultAttributeIndex", "int", "Integer", "", propI(0))
+                ]),
+                node("Shading", [{ t: "C", v: 1 }]),
+                node("Culling", [propS("CullingOff")])
+              ])
+            );
+
+            objectNodes.push(
+              node("Material", [propL(matId), propS(`${safeName}_Mat\x00\x01Material`), propS("")], [
+                node("Version", [propI(102)]),
+                node("ShadingModel", [propS("phong")]),
+                node("MultiLayer", [propI(0)]),
+                node("Properties70", [], [
+                  p70("DiffuseColor", "Color", "", "A", propD(0.85), propD(0.85), propD(0.85)),
+                  p70("SpecularColor", "Color", "", "A", propD(0.1), propD(0.1), propD(0.1)),
+                  p70("Shininess", "Number", "", "A", propD(8.0)),
+                  p70("Opacity", "Number", "", "A", propD(1.0))
+                ])
+              ])
+            );
+
+            connNodes.push(node("C", [propS("OO"), propL(geoId), propL(modelId)]));
+            connNodes.push(node("C", [propS("OO"), propL(modelId), propL(0)]));
+            connNodes.push(node("C", [propS("OO"), propL(matId), propL(modelId)]));
+
+            if (mesh.material && mesh.material.map) {
+              const texId = await getOrCreateFbxTexture(mesh.material.map, `${safeName.toLowerCase()}_albedo`);
+              if (texId !== null) {
+                connNodes.push(node("C", [propS("OP"), propL(texId), propL(matId), propS("DiffuseColor")]));
+              }
+            }
+          }
+
+          // Top-level FBX 7.4 required sections
+          const defChildren = [
+            node("Version", [propI(100)]),
+            node("Count", [propI(1 + geoCount + modelCount + matCount + texCount + vidCount)]),
+            node("ObjectType", [propS("GlobalSettings")], [node("Count", [propI(1)])]),
+            node("ObjectType", [propS("Geometry")], [node("Count", [propI(geoCount)])]),
+            node("ObjectType", [propS("Model")], [node("Count", [propI(modelCount)])]),
+            node("ObjectType", [propS("Material")], [node("Count", [propI(matCount)])])
+          ];
+          if (texCount > 0) defChildren.push(node("ObjectType", [propS("Texture")], [node("Count", [propI(texCount)])]));
+          if (vidCount > 0) defChildren.push(node("ObjectType", [propS("Video")], [node("Count", [propI(vidCount)])]));
+
+          const rootNodes = [
+            node("FBXHeaderExtension", [], [
+              node("FBXHeaderVersion", [propI(1003)]),
+              node("FBXVersion", [propI(7400)]),
+              node("Creator", [propS("Sylvan Grove 3D")])
+            ]),
+            node("GlobalSettings", [], [
+              node("Version", [propI(1000)]),
+              node("Properties70", [], [
+                p70("UpAxis", "int", "Integer", "", propI(1)),
+                p70("UpAxisSign", "int", "Integer", "", propI(1)),
+                p70("FrontAxis", "int", "Integer", "", propI(2)),
+                p70("FrontAxisSign", "int", "Integer", "", propI(1)),
+                p70("CoordAxis", "int", "Integer", "", propI(0)),
+                p70("CoordAxisSign", "int", "Integer", "", propI(1)),
+                p70("OriginalUpAxis", "int", "Integer", "", propI(1)),
+                p70("OriginalUpAxisSign", "int", "Integer", "", propI(1)),
+                p70("UnitScaleFactor", "double", "Number", "", propD(100.0)),
+                p70("OriginalUnitScaleFactor", "double", "Number", "", propD(100.0))
+              ])
+            ]),
+            node("Documents", [], [
+              node("Count", [propI(1)]),
+              node("Document", [propL(1000), propS(""), propS("Scene")], [
+                node("Properties70", [], [
+                  p70("SourceObject", "object", "", ""),
+                  p70("ActiveAnimStackName", "KString", "", "", propS(""))
+                ]),
+                node("RootNode", [propL(0)])
+              ])
+            ]),
+            node("References", [], []),
+            node("Definitions", [], defChildren),
+            node("Objects", [], objectNodes),
+            node("Connections", [], connNodes)
+          ];
+
+          // Support 1-byte boolean 'C' property in size calculation
+          const origPropSize = propSize;
+          function calcPropSize(p) {
+            return p.t === "C" ? 2 : origPropSize(p);
+          }
+          function calcNodeSize(n) {
+            let pLen = 0;
+            for (let i = 0; i < n.props.length; i++) pLen += calcPropSize(n.props[i]);
+            let cLen = 0;
+            for (let i = 0; i < n.children.length; i++) cLen += calcNodeSize(n.children[i]);
+            const needsNull = n.children.length > 0 || n.props.length === 0;
+            n._pLen = pLen;
+            n._size = 13 + n.name.length + pLen + cLen + (needsNull ? 13 : 0);
+            return n._size;
+          }
+
+          let bodySize = 0;
+          for (const rn of rootNodes) bodySize += calcNodeSize(rn);
+
+          const headerSize = 27;
+          const rootNullPos = headerSize + bodySize;
+          const afterRootNull = rootNullPos + 13;
+          const footerIdPos = afterRootNull;
+          const afterFooterId = footerIdPos + 16;
+          const padLen = (16 - (afterFooterId % 16)) % 16;
+          const totalSize = afterFooterId + padLen + 4 + 4 + 120 + 16;
+
+          const buf = new ArrayBuffer(totalSize);
+          const u8 = new Uint8Array(buf);
+          const dv = new DataView(buf);
+
+          // Write 27-byte Binary FBX 7.4 Header
+          const magicHeader = enc.encode("Kaydara FBX Binary  \0");
+          u8.set(magicHeader, 0);
+          u8[21] = 0x1a;
+          u8[22] = 0x00;
+          dv.setUint32(23, 7400, true);
+
+          let cursor = 27;
+
+          function writeProp(p) {
+            u8[cursor++] = p.t.charCodeAt(0);
+            switch (p.t) {
+              case "C":
+                u8[cursor++] = p.v ? 1 : 0;
+                break;
+              case "I":
+                dv.setInt32(cursor, p.v, true);
+                cursor += 4;
+                break;
+              case "L": {
+                const lo = p.v >>> 0;
+                const hi = Math.floor(p.v / 4294967296) >>> 0;
+                dv.setUint32(cursor, lo, true);
+                dv.setUint32(cursor + 4, hi, true);
+                cursor += 8;
+                break;
+              }
+              case "D":
+                dv.setFloat64(cursor, p.v, true);
+                cursor += 8;
+                break;
+              case "S":
+              case "R":
+                dv.setUint32(cursor, p.v.length, true);
+                cursor += 4;
+                u8.set(p.v, cursor);
+                cursor += p.v.length;
+                break;
+              case "d": {
+                const byteLen = p.v.length * 8;
+                dv.setUint32(cursor, p.v.length, true);
+                dv.setUint32(cursor + 4, 0, true); // Uncompressed
+                dv.setUint32(cursor + 8, byteLen, true);
+                cursor += 12;
+                for (let i = 0; i < p.v.length; i++) {
+                  dv.setFloat64(cursor, p.v[i], true);
+                  cursor += 8;
+                }
+                break;
+              }
+              case "i": {
+                const byteLen = p.v.length * 4;
+                dv.setUint32(cursor, p.v.length, true);
+                dv.setUint32(cursor + 4, 0, true); // Uncompressed
+                dv.setUint32(cursor + 8, byteLen, true);
+                cursor += 12;
+                for (let i = 0; i < p.v.length; i++) {
+                  dv.setInt32(cursor, p.v[i], true);
+                  cursor += 4;
+                }
+                break;
+              }
+            }
+          }
+
+          function writeNode(n) {
+            const endOffset = cursor + n._size;
+            dv.setUint32(cursor, endOffset, true);
+            dv.setUint32(cursor + 4, n.props.length, true);
+            dv.setUint32(cursor + 8, n._pLen, true);
+            u8[cursor + 12] = n.name.length;
+            cursor += 13;
+            for (let i = 0; i < n.name.length; i++) u8[cursor++] = n.name.charCodeAt(i);
+            for (let i = 0; i < n.props.length; i++) writeProp(n.props[i]);
+            for (let i = 0; i < n.children.length; i++) writeNode(n.children[i]);
+            if (n.children.length > 0 || n.props.length === 0) cursor += 13; // 13 zero bytes
+          }
+
+          for (const rn of rootNodes) writeNode(rn);
+          cursor += 13; // Root null record
+
+          // Standard Binary FBX 7.4 Footer
+          u8.set([0xfa, 0xbc, 0xab, 0x09, 0xd0, 0xc8, 0xd4, 0x66, 0xb1, 0x76, 0xfb, 0x83, 0x1c, 0xf7, 0x26, 0x7e], cursor);
+          cursor += 16 + padLen + 4;
+          dv.setUint32(cursor, 7400, true);
+          cursor += 4 + 120;
+          u8.set([0xf8, 0x5a, 0x8c, 0x6a, 0xde, 0xf5, 0xd9, 0x7e, 0xec, 0xe9, 0x0c, 0xe3, 0x75, 0x8f, 0x29, 0x0b], cursor);
+
+          // Dispose temporary cloned export geometries & materials
+          expGroup.children.forEach((m) => {
+            if (m.geometry) m.geometry.dispose();
+            if (m.material) m.material.dispose();
+          });
+
+          downloadBlob(new Blob([buf], { type: "application/octet-stream" }), `sylvan_grove_${state.seed}.fbx`);
+          showToast(`Exported Binary .FBX (${modelCount} meshes + embedded textures)!`);
+        } catch (err) {
+          console.error("FBX export error:", err);
+          showToast(`FBX export failed: ${err.message}`);
+        }
+      }
+
+      // Pure-JS Uncompressed ZIP Builder (Store Method 0 + CRC32)
+      const crcTable = (() => {
+        const t = new Uint32Array(256);
+        for (let i = 0; i < 256; i++) {
+          let c = i;
+          for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+          t[i] = c >>> 0;
+        }
+        return t;
+      })();
+
+      function crc32(bytes) {
+        let c = 0xffffffff;
+        for (let i = 0; i < bytes.length; i++) c = crcTable[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+        return (c ^ 0xffffffff) >>> 0;
+      }
+
+      async function canvasToUint8Array(canvas) {
+        const blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
+        return new Uint8Array(await blob.arrayBuffer());
+      }
+
+      async function exportTextureZip() {
+        showToast("Packaging PNG textures into .ZIP...");
+        const entries = [];
+        const addTex = async (name, texOrCanvas) => {
+          if (!texOrCanvas) return;
+          const c = texOrCanvas.image || texOrCanvas;
+          if (!c || typeof c.toBlob !== "function") return;
+          entries.push({ name, data: await canvasToUint8Array(c) });
+        };
+
+        await addTex("terrain_2048.png", sceneTextures.terrain);
+        await addTex("bark.png", sceneTextures.bark);
+        await addTex("pine_boughs.png", sceneTextures.pine);
+        await addTex("broadleaf_clusters.png", sceneTextures.broadleaf);
+        await addTex("rock.png", sceneTextures.rock);
+        await addTex("mud_puddle.png", sceneTextures.mud);
+        if (customAiTextures.terrain) await addTex("ai_grass_tile_1024.png", customAiTextures.terrain);
+        if (customAiTextures.path) await addTex("ai_path_tile_1024.png", customAiTextures.path);
+
+        const localParts = [];
+        const centralParts = [];
+        let offset = 0;
+        const enc = new TextEncoder();
+
+        entries.forEach((e) => {
+          const nameBytes = enc.encode(e.name);
+          const crc = crc32(e.data);
+          const size = e.data.length;
+
+          const lh = new DataView(new ArrayBuffer(30 + nameBytes.length));
+          lh.setUint32(0, 0x04034b50, true);
+          lh.setUint16(4, 20, true);
+          lh.setUint32(14, crc, true);
+          lh.setUint32(18, size, true);
+          lh.setUint32(22, size, true);
+          lh.setUint16(26, nameBytes.length, true);
+          new Uint8Array(lh.buffer, 30).set(nameBytes);
+          localParts.push(new Uint8Array(lh.buffer), e.data);
+
+          const ch = new DataView(new ArrayBuffer(46 + nameBytes.length));
+          ch.setUint32(0, 0x02014b50, true);
+          ch.setUint16(4, 20, true);
+          ch.setUint16(6, 20, true);
+          ch.setUint32(16, crc, true);
+          ch.setUint32(20, size, true);
+          ch.setUint32(24, size, true);
+          ch.setUint16(28, nameBytes.length, true);
+          ch.setUint32(42, offset, true);
+          new Uint8Array(ch.buffer, 46).set(nameBytes);
+          centralParts.push(new Uint8Array(ch.buffer));
+
+          offset += 30 + nameBytes.length + size;
+        });
+
+        let centralSize = 0;
+        centralParts.forEach((p) => (centralSize += p.length));
+        const eocd = new DataView(new ArrayBuffer(22));
+        eocd.setUint32(0, 0x06054b50, true);
+        eocd.setUint16(8, entries.length, true);
+        eocd.setUint16(10, entries.length, true);
+        eocd.setUint32(12, centralSize, true);
+        eocd.setUint32(16, offset, true);
+
+        const zipBlob = new Blob([...localParts, ...centralParts, new Uint8Array(eocd.buffer)], { type: "application/zip" });
+        downloadBlob(zipBlob, `sylvan_grove_textures_${state.seed}.zip`);
+        showToast(`Exported ${entries.length} textures in .ZIP!`);
+      }
+
+      // -----------------------------------------------------------------------
+      // 10. UI Event Listeners, Click-to-Place Puddles & Debounced Rebuilds
+      // -----------------------------------------------------------------------
+      let rebuildDebounce = null;
+      function scheduleRebuild(delay = 90) {
+        if (rebuildDebounce) clearTimeout(rebuildDebounce);
+        rebuildDebounce = setTimeout(buildForest, delay);
+      }
+
+      let treeGeoDebounce = null;
+      function scheduleTreeGeoRebuild(delay = 110) {
+        if (treeGeoDebounce) clearTimeout(treeGeoDebounce);
+        treeGeoDebounce = setTimeout(() => {
+          rebuildTreeGeometries();
+          buildForest();
+        }, delay);
+      }
+
+      // Mobile HUD toggle
+      document.getElementById("toggle-hud-btn").addEventListener("click", () => {
+        document.getElementById("hud-panel").classList.toggle("translate-x-[115%]");
+      });
+
+      // Camera presets
+      document.querySelectorAll(".cam-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll(".cam-btn").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          applyCameraPreset(btn.dataset.cam);
+        });
+      });
+
+      // Lighting presets
+      document.querySelectorAll(".light-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll(".light-btn").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          applyLightingPreset(btn.dataset.light);
+        });
+      });
+
+      // Pollen toggle
+      document.getElementById("pollen-toggle").addEventListener("click", (e) => {
+        state.pollenEnabled = !state.pollenEnabled;
+        e.currentTarget.classList.toggle("active", state.pollenEnabled);
+        particlePoints.visible = state.pollenEnabled;
+      });
+
+      // Density & Wind
+      document.getElementById("density-slider").addEventListener("input", (e) => {
+        state.density = Number(e.target.value);
+        document.getElementById("density-val").textContent = `${state.density}%`;
+        scheduleRebuild(90);
+      });
+
+      document.getElementById("wind-slider").addEventListener("input", (e) => {
+        state.wind = Number(e.target.value);
+        document.getElementById("wind-val").textContent = `${state.wind}%`;
+      });
+
+      // Tree Parameters
+      document.getElementById("pine-ratio-slider").addEventListener("input", (e) => {
+        const pct = Number(e.target.value);
+        state.pineRatio = pct / 100;
+        document.getElementById("pine-ratio-val").textContent = `${pct}% Pine`;
+        scheduleRebuild(100);
+      });
+
+      document.getElementById("tree-height-slider").addEventListener("input", (e) => {
+        state.treeHeightScale = Number(e.target.value);
+        document.getElementById("tree-height-val").textContent = `${state.treeHeightScale.toFixed(2)}\u00d7`;
+        scheduleTreeGeoRebuild(110);
+      });
+
+      document.getElementById("canopy-spread-slider").addEventListener("input", (e) => {
+        state.canopySpread = Number(e.target.value);
+        document.getElementById("canopy-spread-val").textContent = `${state.canopySpread.toFixed(2)}\u00d7`;
+        scheduleRebuild(100);
+      });
+
+      document.getElementById("trunk-thick-slider").addEventListener("input", (e) => {
+        state.trunkThickness = Number(e.target.value);
+        document.getElementById("trunk-thick-val").textContent = `${state.trunkThickness.toFixed(2)}\u00d7`;
+        scheduleTreeGeoRebuild(110);
+      });
+
+      document.getElementById("foliage-full-slider").addEventListener("input", (e) => {
+        const pct = Number(e.target.value);
+        state.foliageDensity = pct / 100;
+        document.getElementById("foliage-full-val").textContent = `${pct}%`;
+        scheduleTreeGeoRebuild(110);
+      });
+
+      document.getElementById("tree-spacing-slider").addEventListener("input", (e) => {
+        state.treeSpacing = Number(e.target.value);
+        document.getElementById("tree-spacing-val").textContent = `${state.treeSpacing.toFixed(2)}\u00d7`;
+        scheduleRebuild(100);
+      });
+
+      // Terrain & Mud Puddles
+      document.getElementById("relief-slider").addEventListener("input", (e) => {
+        const pct = Number(e.target.value);
+        state.terrainRelief = pct / 100;
+        document.getElementById("relief-val").textContent = `${pct}%`;
+        scheduleRebuild(110);
+      });
+
+      document.getElementById("detail-slider").addEventListener("input", (e) => {
+        const pct = Number(e.target.value);
+        state.groundDetail = pct / 100;
+        document.getElementById("detail-val").textContent = `${pct}%`;
+        scheduleRebuild(110);
+      });
+
+      document.getElementById("path-count-slider").addEventListener("input", (e) => {
+        state.pathCount = Number(e.target.value);
+        document.getElementById("path-count-val").textContent =
+          state.pathCount === 1 ? "1 Path" : `${state.pathCount} Paths`;
+        scheduleRebuild(110);
+      });
+
+      document.getElementById("path-slider").addEventListener("input", (e) => {
+        state.pathWidth = Number(e.target.value);
+        document.getElementById("path-val").textContent = `${state.pathWidth.toFixed(1)}m`;
+        scheduleRebuild(110);
+      });
+
+      document.getElementById("mud-slider").addEventListener("input", (e) => {
+        const pct = Number(e.target.value);
+        state.mudCoverage = pct / 100;
+        document.getElementById("mud-val").textContent = `${pct}%`;
+        scheduleRebuild(110);
+      });
+
+      document.getElementById("depth-slider").addEventListener("input", (e) => {
+        state.puddleDepth = Number(e.target.value);
+        document.getElementById("depth-val").textContent = `${state.puddleDepth.toFixed(2)}m`;
+        scheduleRebuild(110);
+      });
+
+      document.getElementById("crater-slider").addEventListener("input", (e) => {
+        state.craterRadiusScale = Number(e.target.value);
+        document.getElementById("crater-val").textContent = `${state.craterRadiusScale.toFixed(2)}\u00d7`;
+        scheduleRebuild(110);
+      });
+
+      function updateMudSubdivUI(val) {
+        state.mudSubdiv = Math.max(1, Math.min(32, Math.round(val)));
+        const grid = state.mudSubdiv * 4;
+        document.getElementById("mud-subdiv-slider").value = String(state.mudSubdiv);
+        document.getElementById("mud-subdiv-val").textContent = `${state.mudSubdiv}\u00d7 (${grid}\u00d7${grid})`;
+        document.querySelectorAll(".subdiv-btn").forEach((b) => {
+          b.classList.toggle("active", Number(b.dataset.subdiv) === state.mudSubdiv);
+        });
+      }
+
+      document.getElementById("mud-subdiv-slider").addEventListener("input", (e) => {
+        updateMudSubdivUI(Number(e.target.value));
+        scheduleRebuild(90);
+      });
+
+      document.querySelectorAll(".subdiv-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          updateMudSubdivUI(Number(btn.dataset.subdiv));
+          scheduleRebuild(60);
+        });
+      });
+
+      // Puddle Location Mode
+      document.querySelectorAll(".pmode-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.puddleMode = btn.dataset.pmode;
+          document.querySelectorAll(".pmode-btn").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+
+          const hint = document.getElementById("puddle-mode-hint");
+          const clearBtn = document.getElementById("clear-puddles-btn");
+          const banner = document.getElementById("hint-banner");
+
+          if (state.puddleMode === "custom") {
+            hint.textContent = "Click terrain to place";
+            clearBtn.classList.remove("hidden");
+            renderer.domElement.classList.add("click-map-cursor");
+            banner.textContent = "Click Map Mode: Tap ground to place a puddle \u00b7 Drag to orbit";
+          } else {
+            hint.textContent = state.puddleMode === "meadow" ? "Central meadow" : "Auto clearings";
+            clearBtn.classList.add("hidden");
+            renderer.domElement.classList.remove("click-map-cursor");
+            banner.textContent = "Drag to orbit \u00b7 Scroll to zoom \u00b7 Right-drag to pan";
+          }
+          scheduleRebuild(60);
+        });
+      });
+
+      document.getElementById("clear-puddles-btn").addEventListener("click", () => {
+        state.customPuddles = [];
+        buildForest();
+        showToast("Cleared all custom puddles.");
+      });
+
+      // Regenerate Forest with new random seed
+      document.getElementById("regen-btn").addEventListener("click", () => {
+        state.seed = Math.floor(1000 + Math.random() * 8999);
+        buildForest();
+        showToast(`Generated new forest (Seed #${state.seed})`);
+      });
+
+      // AI Texture Studio Controls
+      document.querySelectorAll(".ai-preset-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const styleDesc = AI_STYLE_PRESETS[btn.dataset.preset] || "";
+          document.getElementById("ai-prompt-input").value = styleDesc;
+        });
+      });
+
+      document.getElementById("ground-tiling-slider").addEventListener("input", (e) => {
+        state.groundTiling = Number(e.target.value);
+        document.getElementById("ground-tiling-val").textContent = `${state.groundTiling}\u00d7`;
+        scheduleRebuild(120);
+      });
+
+      document.getElementById("ai-generate-btn").addEventListener("click", handleAiGenerate);
+
+      document.getElementById("ai-reset-btn").addEventListener("click", () => {
+        Object.keys(customAiTextures).forEach((k) => {
+          if (customAiTextures[k] && typeof customAiTextures[k].dispose === "function") {
+            customAiTextures[k].dispose();
+          }
+          customAiTextures[k] = null;
+        });
+        Object.keys(sceneTextures).forEach((k) => {
+          if (sceneTextures[k] && typeof sceneTextures[k].dispose === "function") {
+            sceneTextures[k].dispose();
+          }
+          sceneTextures[k] = null;
+        });
+        buildForest();
+        setAiStatus("Reset all surfaces to procedural textures.");
+        showToast("Restored procedural textures.");
+      });
+
+      // Export Buttons
+      document.getElementById("export-glb-btn").addEventListener("click", exportGLB);
+      document.getElementById("export-fbx-btn").addEventListener("click", exportFBX);
+      document.getElementById("export-zip-btn").addEventListener("click", exportTextureZip);
+
+      // Click-to-Place Puddle Raycasting (distinguish clicks from orbit drags)
+      const raycaster = new THREE.Raycaster();
+      const pointerNdc = new THREE.Vector2();
+      let pointerDownPos = null;
+
+      renderer.domElement.addEventListener("pointerdown", (e) => {
+        if (e.button === 0) pointerDownPos = { x: e.clientX, y: e.clientY };
+      });
+
+      renderer.domElement.addEventListener("pointerup", (e) => {
+        if (state.puddleMode !== "custom" || !pointerDownPos || !terrainMesh) return;
+        const distMoved = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
+        pointerDownPos = null;
+        if (distMoved > 6) return;
+
+        const rect = renderer.domElement.getBoundingClientRect();
+        pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointerNdc, camera);
+        const hits = raycaster.intersectObject(terrainMesh);
+        if (hits.length > 0) {
+          const pt = hits[0].point;
+          state.customPuddles.push({ x: pt.x, z: pt.z });
+          buildForest();
+          showToast(`Placed mud puddle #${state.customPuddles.length}`);
+        }
+      });
+
+      // Responsive Resize
+      window.addEventListener("resize", () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+      });
+
+      // -----------------------------------------------------------------------
+      // 11. Animation Loop (Synchronized Wind Sway & Floating Pollen)
+      // -----------------------------------------------------------------------
+      const animDummy = new THREE.Object3D();
+      const clock = new THREE.Clock();
+
+      function animate() {
+        requestAnimationFrame(animate);
+        const elapsed = clock.getElapsedTime();
+        const windAmp = (state.wind / 100) * 0.042;
+
+        // Synchronized wind sway for pines (trunks + foliage move together)
+        if (windAmp > 0.0002 && forestInstances.pineTrunk && forestInstances.pineFoliage) {
+          for (let i = 0; i < treeRecords.pines.length; i++) {
+            const t = treeRecords.pines[i];
+            const windGust = Math.sin(elapsed * 1.45 + t.phase + t.x * 0.08) * windAmp;
+            const swayZ = Math.cos(elapsed * 1.12 + t.phase * 1.3 + t.z * 0.08) * windAmp * 0.7;
+            animDummy.position.set(t.x, t.y, t.z);
+            animDummy.rotation.set(t.leanX + windGust, t.rotY, t.leanZ + swayZ);
+            animDummy.scale.set(t.sx, t.sy, t.sz);
+            animDummy.updateMatrix();
+            forestInstances.pineTrunk.setMatrixAt(i, animDummy.matrix);
+            forestInstances.pineFoliage.setMatrixAt(i, animDummy.matrix);
+          }
+          forestInstances.pineTrunk.instanceMatrix.needsUpdate = true;
+          forestInstances.pineFoliage.instanceMatrix.needsUpdate = true;
+        }
+
+        // Synchronized wind sway for broadleaf trees
+        if (windAmp > 0.0002 && forestInstances.broadTrunk && forestInstances.broadCanopy) {
+          for (let i = 0; i < treeRecords.broads.length; i++) {
+            const t = treeRecords.broads[i];
+            const windGust = Math.sin(elapsed * 1.25 + t.phase + t.x * 0.07) * windAmp * 0.85;
+            const swayZ = Math.cos(elapsed * 0.98 + t.phase * 1.2 + t.z * 0.07) * windAmp * 0.65;
+            animDummy.position.set(t.x, t.y, t.z);
+            animDummy.rotation.set(t.leanX + windGust, t.rotY, t.leanZ + swayZ);
+            animDummy.scale.set(t.sx, t.sy, t.sz);
+            animDummy.updateMatrix();
+            forestInstances.broadTrunk.setMatrixAt(i, animDummy.matrix);
+            forestInstances.broadCanopy.setMatrixAt(i, animDummy.matrix);
+          }
+          forestInstances.broadTrunk.instanceMatrix.needsUpdate = true;
+          forestInstances.broadCanopy.instanceMatrix.needsUpdate = true;
+        }
+
+        // Floating pollen / fireflies drift
+        if (state.pollenEnabled) {
+          const posAttr = particleGeo.attributes.position;
+          const driftSpeed = 0.35 + (state.wind / 100) * 1.25;
+          for (let i = 0; i < PARTICLE_COUNT; i++) {
+            const bx = particleBasePos[i * 3];
+            const by = particleBasePos[i * 3 + 1];
+            const bz = particleBasePos[i * 3 + 2];
+            posAttr.setXYZ(
+              i,
+              bx + Math.sin(elapsed * 0.55 + i) * 1.4 + Math.sin(elapsed * 0.18 * driftSpeed) * 2.2,
+              by + Math.sin(elapsed * 0.8 + i * 1.7) * 0.75,
+              bz + Math.cos(elapsed * 0.48 + i * 1.3) * 1.4
+            );
+          }
+          posAttr.needsUpdate = true;
+        }
+
+        controls.update();
+        renderer.render(scene, camera);
+      }
+
+      window.onload = function () {
+        applyLightingPreset(state.lighting);
+        buildForest();
+        applyCameraPreset("overview");
+        animate();
+      };
+    })();
+  </script>
+</body>
+</html>
