@@ -1,5 +1,5 @@
 {
-  "name": "Sylvan Grove 3D",
+  "name": "TerraGen 3D",
   "description": "Interactive 3D procedural forest and multi-biome world generator with an expandable 1×1 to 3×3 zone grid, custom terrain and puddles, procedural PBR materials, and GLB/FBX/ZIP export.",
   "requestFramePermissions": [],
   "majorCapabilities": []

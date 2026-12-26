@@ -2410,7 +2410,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                   type="text"
                   value={projectName}
                   onChange={(e) => setProjectName(e.target.value)}
-                  placeholder={`Grove Seed #${state.seed}...`}
+                  placeholder={`TerraGen Seed #${state.seed}...`}
                   style={{
                     backgroundColor: colors.nestedElementSurface,
                     color: colors.textPrimary,

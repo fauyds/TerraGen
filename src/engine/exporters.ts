@@ -131,7 +131,7 @@ function expandInstancedMeshToGroup(
 
 function buildExportableSceneGroup(payload: ExportScenePayload): THREE.Group {
   const root = new THREE.Group();
-  root.name = `Sylvan_Grove_Seed_${payload.seed}`;
+  root.name = `TerraGen_Seed_${payload.seed}`;
 
   payload.biomeGroups.forEach((bg) => {
     const biomeGroup = new THREE.Group();
@@ -219,7 +219,7 @@ export function exportSceneGLB(payload: ExportScenePayload): Promise<string> {
         const blob = new Blob([result as ArrayBuffer], {
           type: "model/gltf-binary",
         });
-        const filename = `sylvan_grove_${payload.seed}.glb`;
+        const filename = `terragen_${payload.seed}.glb`;
         downloadBlob(blob, filename);
         resolve(filename);
       },
@@ -669,7 +669,7 @@ export async function exportSceneFBX(
     node("FBXHeaderExtension", [], [
       node("FBXHeaderVersion", [propI(1003)]),
       node("FBXVersion", [propI(7400)]),
-      node("Creator", [propS("Sylvan Grove 3D")]),
+      node("Creator", [propS("TerraGen 3D")]),
     ]),
     node("GlobalSettings", [], [
       node("Version", [propI(1000)]),
@@ -842,7 +842,7 @@ export async function exportSceneFBX(
   );
 
   disposeExportGroup(expGroup);
-  const filename = `sylvan_grove_${payload.seed}.fbx`;
+  const filename = `terragen_${payload.seed}.fbx`;
   downloadBlob(
     new Blob([buf], { type: "application/octet-stream" }),
     filename
@@ -1009,7 +1009,7 @@ export async function exportSceneTexturesZip(
     eocd.buffer,
   ];
   const zipBlob = new Blob(blobParts, { type: "application/zip" });
-  const filename = `sylvan_grove_textures_${payload.seed}.zip`;
+  const filename = `terragen_textures_${payload.seed}.zip`;
   downloadBlob(zipBlob, filename);
   return { filename, count: entries.length };
 }

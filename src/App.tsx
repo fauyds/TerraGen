@@ -1287,7 +1287,7 @@ function SylvanWorldApp({
               className="text-sm font-bold tracking-tight whitespace-nowrap shrink-0"
               style={{ color: colors.textPrimary }}
             >
-              Sylvan Grove 3D
+              TerraGen 3D
             </h1>
             <div
               className="hidden sm:flex items-center gap-1.5 text-[11px] font-mono-tabular whitespace-nowrap shrink-0"

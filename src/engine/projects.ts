@@ -226,7 +226,7 @@ export function saveProjectToStorage(
   ui?: SavedUIState,
   customMaterials?: Partial<Record<TextureTargetId, SavedMaterialOverride>>
 ): SavedProject[] {
-  const cleanName = name.trim() || `Grove Seed #${state.seed}`;
+  const cleanName = name.trim() || `TerraGen Seed #${state.seed}`;
   const project = buildProjectRecord(
     `proj_${Date.now()}_${Math.floor(Math.random() * 999)}`,
     cleanName,
@@ -327,7 +327,7 @@ export function exportProjectJson(
   ui?: SavedUIState,
   customMaterials?: Partial<Record<TextureTargetId, SavedMaterialOverride>>
 ): string {
-  const cleanName = name.trim() || `sylvan_grove_${state.seed}`;
+  const cleanName = name.trim() || `terragen_${state.seed}`;
   const payload = buildProjectRecord(
     `export_${Date.now()}`,
     cleanName,
@@ -342,7 +342,7 @@ export function exportProjectJson(
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_|_$/g, "");
-  const filename = `${slug || "sylvan_grove"}_${state.seed}.json`;
+  const filename = `${slug || "terragen"}_${state.seed}.json`;
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -363,7 +363,7 @@ export async function parseImportedProjectFile(
   const rawState: Partial<WorldState> =
     parsed && parsed.state ? parsed.state : parsed;
   if (!rawState || typeof rawState !== "object" || !rawState.zones) {
-    throw new Error("Invalid Sylvan Grove project JSON file");
+    throw new Error("Invalid TerraGen 3D project JSON file");
   }
   const state = normalizeWorldState(rawState);
   const camera = normalizeCamera(parsed?.camera);
