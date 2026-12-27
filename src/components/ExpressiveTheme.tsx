@@ -103,6 +103,7 @@ interface SegmentedSelectorProps<T extends string> {
   vertical?: boolean;
   verticalText?: "left" | "right" | false;
   iconsOnly?: boolean;
+  scrollable?: boolean;
   ariaLabel?: string;
 }
 
@@ -128,6 +129,7 @@ export function SegmentedSelector<T extends string>({
   vertical = false,
   verticalText = false,
   iconsOnly = false,
+  scrollable = false,
   ariaLabel,
 }: SegmentedSelectorProps<T>) {
   const { colors } = useExpressiveTheme();
@@ -140,7 +142,7 @@ export function SegmentedSelector<T extends string>({
 
   const measureRowEdges = useCallback(() => {
     const el = containerRef.current;
-    if (!el || vertical) {
+    if (!el || vertical || scrollable) {
       setRowEdges((prev) => (prev.length === 0 ? prev : []));
       return;
     }
@@ -190,7 +192,7 @@ export function SegmentedSelector<T extends string>({
   useLayoutEffect(() => {
     measureRowEdges();
     const el = containerRef.current;
-    if (!el || vertical) return;
+    if (!el || vertical || scrollable) return;
 
     if (typeof ResizeObserver !== "undefined") {
       const ro = new ResizeObserver(() => measureRowEdges());
@@ -202,6 +204,7 @@ export function SegmentedSelector<T extends string>({
   }, [
     measureRowEdges,
     vertical,
+    scrollable,
     optionSignature,
     compact,
     fullWidth,
@@ -217,8 +220,10 @@ export function SegmentedSelector<T extends string>({
       className={`${
         vertical
           ? "inline-flex flex-col items-stretch"
+          : scrollable
+          ? "flex flex-nowrap items-center overflow-x-auto dock-scroll w-full"
           : "inline-flex flex-wrap items-center"
-      } gap-[4px] ${fullWidth ? "w-full" : ""}`}
+      } gap-[4px] ${fullWidth && !scrollable ? "w-full" : ""}`}
     >
       {options.map((opt, idx) => {
         const isSelected = opt.value === value;

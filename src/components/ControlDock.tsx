@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
   ArrowDown,
@@ -332,6 +332,34 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   const [projectName, setProjectName] = useState("");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
+  const mobileTabRefs = useRef<Partial<Record<DockTab, HTMLButtonElement | null>>>({});
+  const sheetTouchStartYRef = useRef<number | null>(null);
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== "undefined"
+      ? window.matchMedia("(max-width: 767px)").matches
+      : false
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(max-width: 767px)");
+    const handleChange = (e: MediaQueryListEvent) => setIsMobile(e.matches);
+    setIsMobile(mq.matches);
+    mq.addEventListener("change", handleChange);
+    return () => mq.removeEventListener("change", handleChange);
+  }, []);
+
+  useEffect(() => {
+    if (!isMobile) return;
+    const btn = mobileTabRefs.current[activeTab];
+    if (btn) {
+      btn.scrollIntoView({
+        behavior: "smooth",
+        inline: "center",
+        block: "nearest",
+      });
+    }
+  }, [activeTab, isMobile]);
 
   const selectedZoneCfg = state.zones[state.selectedZone] ?? state.zones["0,0"];
   const selectedCoord =
@@ -404,7 +432,9 @@ export const ControlDock: React.FC<ControlDockProps> = ({
     onUpdateState({ removedAutoRivers: next }, { rebuildWorld: true });
   };
 
-  const isSideDock = dockPosition === "left" || dockPosition === "right";
+  const isSideRail =
+    !isMobile && (dockPosition === "left" || dockPosition === "right");
+  const isSideDock = isSideRail || isMobile;
 
   const twoColGrid = isSideDock
     ? "grid grid-cols-1 gap-[4px]"
@@ -491,7 +521,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   ];
 
   const sideVerticalDir: "left" | "right" | false =
-    isSideDock && !iconsOnly
+    isSideRail && !iconsOnly
       ? dockPosition === "right"
         ? "right"
         : "left"
@@ -704,6 +734,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                 ariaLabel="Terrain drawing and sculpting tool"
                 insideCard
                 compact
+                scrollable={isMobile}
                 value={state.brushMode}
                 onChange={(brushMode) => onUpdateState({ brushMode })}
                 options={[
@@ -3718,7 +3749,223 @@ export const ControlDock: React.FC<ControlDockProps> = ({
     </div>
   );
 
-  if (isSideDock) {
+  const activeTabMeta =
+    tabOptions.find((t) => t.value === activeTab) ?? tabOptions[0];
+
+  const handleMobileTabPress = (tab: DockTab) => {
+    if (tab === activeTab) {
+      onToggleCollapse();
+    } else {
+      onTabChange(tab);
+      if (collapsed) {
+        onToggleCollapse();
+      }
+    }
+  };
+
+  if (isMobile) {
+    return (
+      <div className="fixed bottom-0 left-0 right-0 z-20 flex flex-col pointer-events-none">
+        {/* Floating Apply / Discard Pill when sheet is collapsed and edits are pending */}
+        {collapsed && hasPendingChanges && (
+          <div className="px-3 pb-2 flex justify-center pointer-events-none">
+            <div
+              style={{
+                backgroundColor: colors.appBackground,
+                border: `1px solid ${colors.hairline}`,
+              }}
+              className="pointer-events-auto rounded-full px-3 py-1.5 shadow-xl flex items-center gap-2.5"
+            >
+              <span
+                className="text-[11px] font-medium tabular-nums whitespace-nowrap"
+                style={{ color: colors.textPrimary }}
+              >
+                {pendingChangeCount} pending
+              </span>
+              {applyActionBar(true)}
+            </div>
+          </div>
+        )}
+
+        {/* Main Mobile Bottom Surface: Expandable Sheet + Scrollable Tab Bar */}
+        <div
+          style={{
+            backgroundColor: colors.appBackground,
+            borderTop: `1px solid ${colors.hairline}`,
+          }}
+          className={`pointer-events-auto w-full pb-safe shadow-2xl flex flex-col overflow-hidden transition-transform duration-200 ${
+            collapsed
+              ? "rounded-t-[20px]"
+              : "rounded-t-[24px] max-h-[64dvh]"
+          }`}
+        >
+          {!collapsed && (
+            <>
+              {/* Touch Drag Handle & Sheet Header */}
+              <div
+                onTouchStart={(e) => {
+                  sheetTouchStartYRef.current = e.touches[0]?.clientY ?? null;
+                }}
+                onTouchEnd={(e) => {
+                  const startY = sheetTouchStartYRef.current;
+                  sheetTouchStartYRef.current = null;
+                  const endY = e.changedTouches[0]?.clientY ?? null;
+                  if (startY !== null && endY !== null && endY - startY > 42) {
+                    onToggleCollapse();
+                  }
+                }}
+                style={{ borderBottom: `1px solid ${colors.hairline}` }}
+                className="shrink-0 px-3 pt-1.5 pb-2 flex flex-col gap-1.5"
+              >
+                <button
+                  type="button"
+                  onClick={onToggleCollapse}
+                  aria-label="Collapse controls sheet"
+                  className="w-full py-1 flex items-center justify-center cursor-pointer"
+                >
+                  <span
+                    className="w-10 h-1 rounded-full"
+                    style={{ backgroundColor: colors.textSecondary, opacity: 0.45 }}
+                  />
+                </button>
+
+                <div className="flex items-center justify-between gap-2 min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className="shrink-0"
+                      style={{ color: colors.buttonPrimary }}
+                    >
+                      {activeTabMeta.icon}
+                    </span>
+                    <span
+                      className="text-xs font-semibold truncate"
+                      style={{ color: colors.textPrimary }}
+                    >
+                      {activeTabMeta.label}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {applyActionBar(true)}
+                    <button
+                      type="button"
+                      onClick={onToggleCollapse}
+                      title="Collapse panel"
+                      aria-label="Collapse panel"
+                      style={{
+                        backgroundColor: colors.cardSurface,
+                        color: colors.textPrimary,
+                      }}
+                      className="w-8 h-8 rounded-full inline-flex items-center justify-center cursor-pointer shrink-0 active:scale-95 transition-transform"
+                    >
+                      <ChevronDown className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Scrollable Tab Body */}
+              <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain dock-scroll p-3">
+                {optionsContent}
+              </div>
+            </>
+          )}
+
+          {/* Pinned Bottom Horizontally Scrollable Tab Bar */}
+          <div
+            onTouchStart={(e) => {
+              if (!collapsed) return;
+              sheetTouchStartYRef.current = e.touches[0]?.clientY ?? null;
+            }}
+            onTouchEnd={(e) => {
+              if (!collapsed) return;
+              const startY = sheetTouchStartYRef.current;
+              sheetTouchStartYRef.current = null;
+              const endY = e.changedTouches[0]?.clientY ?? null;
+              if (startY !== null && endY !== null && startY - endY > 36) {
+                onToggleCollapse();
+              }
+            }}
+            style={{
+              borderTop: collapsed ? "none" : `1px solid ${colors.hairline}`,
+              backgroundColor: colors.appBackground,
+            }}
+            className="relative shrink-0"
+          >
+            {/* Left/Right Scroll Fade Cues */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 left-0 w-4 z-10"
+              style={{
+                background: `linear-gradient(to right, ${colors.appBackground}, transparent)`,
+              }}
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 right-0 w-4 z-10"
+              style={{
+                background: `linear-gradient(to left, ${colors.appBackground}, transparent)`,
+              }}
+            />
+
+            <div
+              role="tablist"
+              aria-label="Mobile control sections"
+              className="flex flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden dock-scroll snap-x snap-proximity px-3 py-2"
+            >
+              {tabOptions.map((tab) => {
+                const isSelected = !collapsed && tab.value === activeTab;
+                const isLastActive = collapsed && tab.value === activeTab;
+                return (
+                  <button
+                    key={tab.value}
+                    ref={(el) => {
+                      mobileTabRefs.current[tab.value] = el;
+                    }}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    aria-label={tab.label}
+                    onClick={() => handleMobileTabPress(tab.value)}
+                    style={{
+                      backgroundColor: isSelected
+                        ? colors.selectorSelected
+                        : colors.cardSurface,
+                      color: isSelected
+                        ? colors.selectorSelectedText
+                        : colors.textPrimary,
+                      border: isLastActive
+                        ? `1px solid ${colors.selectorSelected}`
+                        : "1px solid transparent",
+                    }}
+                    className="min-h-[44px] px-3.5 rounded-full inline-flex items-center justify-center gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0 snap-start cursor-pointer transition-transform duration-150 active:scale-[0.97]"
+                  >
+                    <span className="shrink-0">{tab.icon}</span>
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Hidden JSON import input kept mounted across layouts */}
+        <input
+          ref={jsonInputRef}
+          type="file"
+          accept=".json,application/json"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) onImportProjectJson(f);
+            e.target.value = "";
+          }}
+        />
+      </div>
+    );
+  }
+
+  if (isSideRail) {
     return (
       <div
         className={`fixed top-[calc(50%+20px)] -translate-y-1/2 ${

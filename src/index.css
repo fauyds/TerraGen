@@ -74,6 +74,27 @@ input[type="range"].expressive-slider::-moz-range-thumb {
 .dock-scroll {
   scrollbar-width: none;
   -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  input[type="range"].expressive-slider {
+    height: 8px;
+  }
+
+  input[type="range"].expressive-slider::-webkit-slider-thumb {
+    width: 20px;
+    height: 20px;
+  }
+
+  input[type="range"].expressive-slider::-moz-range-thumb {
+    width: 20px;
+    height: 20px;
+  }
 }
 
 .click-map-cursor {
