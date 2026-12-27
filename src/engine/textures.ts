@@ -1353,7 +1353,7 @@ export function createZoneTerrainTexture(
 
         // Sedimentary canyon strata bands keyed to elevation
         if (strataW > 0.05) {
-          const elev = evaluator.getBaseTerrainHeight(worldX, worldZ);
+          const elev = evaluator.getTerrainHeight(worldX, worldZ);
           const bandPhase = (elev * 0.85 + macroPatch * 0.65) % 4;
           const bNorm = ((bandPhase % 4) + 4) % 4;
           if (bNorm < 1) {

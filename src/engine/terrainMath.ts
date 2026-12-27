@@ -585,7 +585,6 @@ export class TerrainEvaluator {
     this.bounds = this.computeBounds();
     this.biomeRegions = this.buildBiomeRegions();
     this.manualPaths = this.buildManualPaths();
-    this.buildSculptGrid();
     this.evaluatedLandforms = this.buildEvaluatedLandforms();
     this.mountainLandforms = this.evaluatedLandforms.filter(
       (f) => f.kind === "mountain"
@@ -600,6 +599,7 @@ export class TerrainEvaluator {
     const computedPaths = this.computePathDefinitions();
     this.pathDefs = computedPaths.globalDefs;
     this.zonePaths = computedPaths.zoneLocalPaths;
+    this.buildSculptGrid();
   }
 
   private getLayoutSeed(): number {
@@ -963,14 +963,53 @@ export class TerrainEvaluator {
       return;
     }
 
-    // Fixed world-aligned cell size (exact divisor of ZONE_SIZE = 64 -> 40 cells/zone)
-    // so sculpt interpolation never shifts when zones are added or removed.
-    const cell = 1.6;
+    // Compute tight union bounding box across all sculpt strokes
+    let unionMinX = Infinity;
+    let unionMaxX = -Infinity;
+    let unionMinZ = Infinity;
+    let unionMaxZ = -Infinity;
+    for (let sIdx = 0; sIdx < strokes.length; sIdx++) {
+      const circles = strokes[sIdx].circles;
+      if (!circles) continue;
+      for (let cIdx = 0; cIdx < circles.length; cIdx++) {
+        const c = circles[cIdx];
+        if (c.x - c.radius < unionMinX) unionMinX = c.x - c.radius;
+        if (c.x + c.radius > unionMaxX) unionMaxX = c.x + c.radius;
+        if (c.z - c.radius < unionMinZ) unionMinZ = c.z - c.radius;
+        if (c.z + c.radius > unionMaxZ) unionMaxZ = c.z + c.radius;
+      }
+    }
+    if (!Number.isFinite(unionMinX) || !Number.isFinite(unionMaxX)) {
+      this.sculptDelta = null;
+      return;
+    }
+
+    // World-aligned 0.8m cell (exact divisor of ZONE_SIZE = 64 -> 80 cells/zone)
+    // for crisp sculpting inside small pools/puddles without shifting across zone edits.
+    const cell = 0.8;
+    const pad = cell * 3;
+    const gridMinX = Math.max(
+      this.bounds.minX,
+      Math.floor((unionMinX - pad) / cell) * cell
+    );
+    const gridMaxX = Math.min(
+      this.bounds.maxX,
+      Math.ceil((unionMaxX + pad) / cell) * cell
+    );
+    const gridMinZ = Math.max(
+      this.bounds.minZ,
+      Math.floor((unionMinZ - pad) / cell) * cell
+    );
+    const gridMaxZ = Math.min(
+      this.bounds.maxZ,
+      Math.ceil((unionMaxZ + pad) / cell) * cell
+    );
+
     this.sculptCellSize = cell;
-    this.sculptOriginX = this.bounds.minX;
-    this.sculptOriginZ = this.bounds.minZ;
-    const nx = Math.round(this.bounds.width / cell) + 1;
-    const nz = Math.round(this.bounds.depth / cell) + 1;
+    this.sculptOriginX = gridMinX;
+    this.sculptOriginZ = gridMinZ;
+    const nx = Math.max(2, Math.round((gridMaxX - gridMinX) / cell) + 1);
+    const nz = Math.max(2, Math.round((gridMaxZ - gridMinZ) / cell) + 1);
     this.sculptNx = nx;
     this.sculptNz = nz;
 
@@ -982,7 +1021,7 @@ export class TerrainEvaluator {
       const z = this.sculptOriginZ + iz * cell;
       for (let ix = 0; ix < nx; ix++) {
         const x = this.sculptOriginX + ix * cell;
-        baseSamples[iz * nx + ix] = this.computeRawBaseTerrainHeight(x, z);
+        baseSamples[iz * nx + ix] = this.getUnsculptedTerrainHeight(x, z);
       }
     }
 
@@ -1117,6 +1156,9 @@ export class TerrainEvaluator {
     if (!this.sculptDelta) return 0;
     const fx = (x - this.sculptOriginX) / this.sculptCellSize;
     const fz = (z - this.sculptOriginZ) / this.sculptCellSize;
+    if (fx < 0 || fz < 0 || fx > this.sculptNx - 1 || fz > this.sculptNz - 1) {
+      return 0;
+    }
     const ix = Math.max(0, Math.min(this.sculptNx - 2, Math.floor(fx)));
     const iz = Math.max(0, Math.min(this.sculptNz - 2, Math.floor(fz)));
     const tx = Math.max(0, Math.min(1, fx - ix));
@@ -1753,11 +1795,7 @@ export class TerrainEvaluator {
       }
       if (hasHit) lfDelta = maxH;
     }
-    return (
-      this.computeRawBaseTerrainHeight(x, z) +
-      this.getSculptDelta(x, z) +
-      lfDelta
-    );
+    return this.computeRawBaseTerrainHeight(x, z) + lfDelta;
   }
 
   public getLandformHeightDelta(x: number, z: number): number {
@@ -1795,9 +1833,7 @@ export class TerrainEvaluator {
       for (let k = 0; k < f.craterCenters.length; k++) {
         const cc = f.craterCenters[k];
         const craterR = cc.radius * rimU;
-        const baseCenterH =
-          this.computeRawBaseTerrainHeight(cc.x, cc.z) +
-          this.getSculptDelta(cc.x, cc.z);
+        const baseCenterH = this.computeRawBaseTerrainHeight(cc.x, cc.z);
         const floorY = baseCenterH + this.getLandformHeightDelta(cc.x, cc.z);
         let rimSum = 0;
         const samples = 8;
@@ -1807,7 +1843,6 @@ export class TerrainEvaluator {
           const rz = cc.z + Math.sin(ang) * craterR;
           rimSum +=
             this.computeRawBaseTerrainHeight(rx, rz) +
-            this.getSculptDelta(rx, rz) +
             this.getLandformHeightDelta(rx, rz);
         }
         const rimY = rimSum / samples;
@@ -1894,7 +1929,6 @@ export class TerrainEvaluator {
   public getBaseTerrainHeight(x: number, z: number): number {
     return (
       this.computeRawBaseTerrainHeight(x, z) +
-      this.getSculptDelta(x, z) +
       this.getLandformHeightDelta(x, z)
     );
   }
@@ -3552,7 +3586,7 @@ export class TerrainEvaluator {
     };
   }
 
-  public getTerrainHeight(x: number, z: number): number {
+  private getUnsculptedTerrainHeight(x: number, z: number): number {
     let h = this.getBaseTerrainHeight(x, z);
 
     const { pathMask } = this.getTerrainFeatures(x, z);
@@ -3595,7 +3629,10 @@ export class TerrainEvaluator {
       const sd = this.getDrawnWaterSignedDist(w, x, z);
       const bankFeather = 2.4;
       if (sd < bankFeather) {
-        const u = Math.max(0, Math.min(1, (sd + bankFeather * 0.45) / (bankFeather * 1.45)));
+        const u = Math.max(
+          0,
+          Math.min(1, (sd + bankFeather * 0.45) / (bankFeather * 1.45))
+        );
         const basinMask = Math.pow(1.0 - smoothstep(u), 1.25);
         const rimCurve = Math.max(0, sd + 1.5) * 0.12;
         const targetFloor = w.floorY + rimCurve;
@@ -3618,6 +3655,33 @@ export class TerrainEvaluator {
       }
     }
     return h;
+  }
+
+  public getTerrainHeight(x: number, z: number): number {
+    return this.getUnsculptedTerrainHeight(x, z) + this.getSculptDelta(x, z);
+  }
+
+  public getSurfacePreviewY(x: number, z: number): number {
+    let y = this.getTerrainHeight(x, z);
+    for (let i = 0; i < this.puddleSites.length; i++) {
+      const s = this.puddleSites[i];
+      if (
+        Math.abs(x - s.x) <= s.craterR &&
+        Math.abs(z - s.z) <= s.craterR &&
+        s.waterY > y
+      ) {
+        y = s.waterY;
+      }
+    }
+    for (let i = 0; i < this.drawnWaters.length; i++) {
+      const w = this.drawnWaters[i];
+      if (x >= w.minX && x <= w.maxX && z >= w.minZ && z <= w.maxZ) {
+        if (this.getDrawnWaterSignedDist(w, x, z) <= 0.4 && w.waterY > y) {
+          y = w.waterY;
+        }
+      }
+    }
+    return y;
   }
 
   public getTerrainNormal(

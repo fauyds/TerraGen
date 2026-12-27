@@ -763,7 +763,7 @@ export class ForestSceneEngine {
         const ang = (i / segs) * Math.PI * 2;
         const rx = target.x + Math.cos(ang) * radius;
         const rz = target.z + Math.sin(ang) * radius;
-        const ry = this.evaluator.getTerrainHeight(rx, rz) + yOffset;
+        const ry = this.evaluator.getSurfacePreviewY(rx, rz) + yOffset;
         pts.push(new THREE.Vector3(rx, ry, rz));
       }
       return pts;
@@ -1503,14 +1503,14 @@ export class ForestSceneEngine {
     const positions: number[] = [];
     const indices: number[] = [];
 
-    const centerY = this.evaluator.getTerrainHeight(cx, cz) + 0.24;
+    const centerY = this.evaluator.getSurfacePreviewY(cx, cz) + 0.24;
     positions.push(cx, centerY, cz);
 
     for (let i = 0; i < segs; i++) {
       const ang = (i / segs) * Math.PI * 2;
       const rx = cx + Math.cos(ang) * radius;
       const rz = cz + Math.sin(ang) * radius;
-      const ry = this.evaluator.getTerrainHeight(rx, rz) + 0.24;
+      const ry = this.evaluator.getSurfacePreviewY(rx, rz) + 0.24;
       positions.push(rx, ry, rz);
       const next = i === segs - 1 ? 1 : i + 2;
       indices.push(0, next, i + 1);
@@ -1833,7 +1833,7 @@ export class ForestSceneEngine {
       const ang = (i / segs) * Math.PI * 2;
       const rx = wx + Math.cos(ang) * radius;
       const rz = wz + Math.sin(ang) * radius;
-      const ry = this.evaluator.getTerrainHeight(rx, rz) + 0.3;
+      const ry = this.evaluator.getSurfacePreviewY(rx, rz) + 0.3;
       pts.push(new THREE.Vector3(rx, ry, rz));
     }
 
