@@ -25,6 +25,7 @@ import {
   ImagePlus,
   Layers,
   LayoutGrid,
+  Lock,
   MapPin,
   Minus,
   Moon,
@@ -51,6 +52,7 @@ import {
   TreePine,
   Trees,
   Undo2,
+  Unlock,
   Upload,
   Waves,
   X,
@@ -79,6 +81,7 @@ import {
   ObjectBrushAction,
   ObjectBrushTarget,
   PuddleMode,
+  RemoverTarget,
   SavedProject,
   SculptOp,
   StoneBrushChoice,
@@ -127,6 +130,7 @@ interface ControlDockProps {
   pendingChangeCount: number;
   onApplyChanges: () => void;
   onDiscardChanges: () => void;
+  onToggleKeepElementsInPlace: () => void;
   onTabChange: (tab: DockTab) => void;
   onDockPositionChange: (pos: DockPosition) => void;
   onToggleIconsOnly: () => void;
@@ -163,6 +167,8 @@ interface ControlDockProps {
         | "pathCount"
         | "mudCoverage"
         | "puddleDepth"
+        | "puddleDepthMin"
+        | "puddleDepthMax"
       >
     >
   ) => void;
@@ -173,12 +179,24 @@ interface ControlDockProps {
   onTransformDrawnBiome: () => void;
   onClearPendingBiome: () => void;
   onResetDrawnBiomes: () => void;
+  onApplyPendingPaths: () => void;
+  onClearPendingPaths: () => void;
   onUndoManualPath: () => void;
   onClearManualPaths: () => void;
+  onApplyPendingRivers: () => void;
+  onClearPendingRivers: () => void;
   onUndoManualRiver: () => void;
   onClearManualRivers: () => void;
+  onApplyPendingWaters: () => void;
+  onClearPendingWaters: () => void;
   onUndoDrawnWater: () => void;
   onClearDrawnWaters: () => void;
+  onApplyPendingPuddles: () => void;
+  onClearPendingPuddles: () => void;
+  onApplyPendingRemovals: () => void;
+  onUndoPendingRemoval: () => void;
+  onClearPendingRemovals: () => void;
+  onRestoreRemovedTarget: (target: RemoverTarget) => void;
   onUndoObjectBrush: () => void;
   onResetObjectBrush: () => void;
   onUndoLandform: () => void;
@@ -279,6 +297,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   pendingChangeCount,
   onApplyChanges,
   onDiscardChanges,
+  onToggleKeepElementsInPlace,
   onTabChange,
   onDockPositionChange,
   onToggleIconsOnly,
@@ -303,12 +322,24 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   onTransformDrawnBiome,
   onClearPendingBiome,
   onResetDrawnBiomes,
+  onApplyPendingPaths,
+  onClearPendingPaths,
   onUndoManualPath,
   onClearManualPaths,
+  onApplyPendingRivers,
+  onClearPendingRivers,
   onUndoManualRiver,
   onClearManualRivers,
+  onApplyPendingWaters,
+  onClearPendingWaters,
   onUndoDrawnWater,
   onClearDrawnWaters,
+  onApplyPendingPuddles,
+  onClearPendingPuddles,
+  onApplyPendingRemovals,
+  onUndoPendingRemoval,
+  onClearPendingRemovals,
+  onRestoreRemovedTarget,
   onUndoObjectBrush,
   onResetObjectBrush,
   onUndoLandform,
@@ -389,7 +420,9 @@ export const ControlDock: React.FC<ControlDockProps> = ({
       cfg.groundDetail !== undefined ||
       cfg.pathCount !== undefined ||
       cfg.mudCoverage !== undefined ||
-      cfg.puddleDepth !== undefined
+      cfg.puddleDepth !== undefined ||
+      cfg.puddleDepthMin !== undefined ||
+      cfg.puddleDepthMax !== undefined
   );
   const isChunkScope =
     terrainScope === "chunk" && targetZoneConfigs.length > 0;
@@ -405,9 +438,18 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   const effMudCoverage = isChunkScope
     ? primaryChunkCfg?.mudCoverage ?? state.mudCoverage
     : state.mudCoverage;
-  const effPuddleDepth = isChunkScope
-    ? primaryChunkCfg?.puddleDepth ?? state.puddleDepth
-    : state.puddleDepth;
+  const effPuddleDepthMin = isChunkScope
+    ? primaryChunkCfg?.puddleDepthMin ??
+      (primaryChunkCfg?.puddleDepth !== undefined
+        ? Number(Math.max(0.05, primaryChunkCfg.puddleDepth * 0.7).toFixed(2))
+        : state.puddleDepthMin)
+    : state.puddleDepthMin;
+  const effPuddleDepthMax = isChunkScope
+    ? primaryChunkCfg?.puddleDepthMax ??
+      (primaryChunkCfg?.puddleDepth !== undefined
+        ? Number(Math.min(12.0, primaryChunkCfg.puddleDepth * 1.3).toFixed(2))
+        : state.puddleDepthMax)
+    : state.puddleDepthMax;
 
   const removedAutoPaths = state.removedAutoPaths ?? [];
   const removedAutoRivers = state.removedAutoRivers ?? [];
@@ -782,6 +824,11 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                     label: "Sculpt",
                     icon: <SlidersHorizontal className="w-3 h-3" />,
                   },
+                  {
+                    value: "remover",
+                    label: "Remover",
+                    icon: <Eraser className="w-3 h-3" />,
+                  },
                 ]}
               />
 
@@ -790,8 +837,8 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                 style={{ color: colors.textSecondary }}
               >
                 {state.brushMode === "orbit"
-                  ? "Pick a brush to paint or sculpt on the 3D terrain"
-                  : "Left-drag to apply · Right-drag to orbit"}
+                  ? "Pick a brush to paint, sculpt, or erase on the 3D terrain"
+                  : "Left-drag to sketch · Click Apply to commit · Right-drag to orbit"}
               </span>
             </div>
 
@@ -801,7 +848,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                 <div
                   style={{ backgroundColor: colors.cardSurface }}
                   className={`${cardBottomLeft("md:col-span-8")} p-3 grid ${
-                    isSideDock ? "grid-cols-2" : "grid-cols-2 sm:grid-cols-3"
+                    isSideDock ? "grid-cols-2" : "grid-cols-2 sm:grid-cols-4"
                   } gap-[4px]`}
                 >
                   {(
@@ -815,38 +862,60 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                       {
                         mode: "path" as const,
                         title: "Draw Path",
-                        sub: `${activeAutoPathCount} auto · ${state.manualPaths.length} drawn`,
+                        sub: `${activeAutoPathCount} auto · ${state.manualPaths.length} drawn${
+                          state.pendingManualPaths.length > 0
+                            ? ` (+${state.pendingManualPaths.length})`
+                            : ""
+                        }`,
                         icon: <Route className="w-3.5 h-3.5" />,
                       },
                       {
                         mode: "river" as const,
                         title: "Draw River",
-                        sub: `${activeAutoRiverCount} auto · ${state.manualRivers.length} drawn`,
+                        sub: `${activeAutoRiverCount} auto · ${state.manualRivers.length} drawn${
+                          state.pendingManualRivers.length > 0
+                            ? ` (+${state.pendingManualRivers.length})`
+                            : ""
+                        }`,
                         icon: <Waves className="w-3.5 h-3.5" />,
                       },
                       {
                         mode: "water" as const,
                         title: "Water / Ice / Mud",
-                        sub: `${state.drawnWaters.length} painted`,
+                        sub: `${state.drawnWaters.length} painted${
+                          state.pendingDrawnWaters.length > 0
+                            ? ` (+${state.pendingDrawnWaters.length})`
+                            : ""
+                        }`,
                         icon: <Droplets className="w-3.5 h-3.5" />,
                       },
                       {
                         mode: "objects" as const,
-                        title: "Ponds, Trees & Stones",
+                        title: "Ponds & Objects",
                         sub: `${state.manualTrees.length + state.manualStones.length} placed`,
                         icon: <Trees className="w-3.5 h-3.5" />,
                       },
                       {
                         mode: "landform" as const,
-                        title: "Mountains & Volcanoes",
+                        title: "Mountains",
                         sub: `${state.landformFeatures.length} generated`,
                         icon: <Mountain className="w-3.5 h-3.5" />,
                       },
                       {
                         mode: "sculpt" as const,
-                        title: "Sculpt Landscape",
+                        title: "Sculpt Terrain",
                         sub: `${state.sculptStrokes.length} strokes`,
                         icon: <SlidersHorizontal className="w-3.5 h-3.5" />,
+                      },
+                      {
+                        mode: "remover" as const,
+                        title: "Element Remover",
+                        sub: `${state.removedObjects.length} masks${
+                          state.pendingRemoverStrokes.length > 0
+                            ? ` (+${state.pendingRemoverStrokes.length})`
+                            : ""
+                        }`,
+                        icon: <Eraser className="w-3.5 h-3.5" />,
                       },
                     ] as const
                   ).map((item, idx) => (
@@ -865,25 +934,27 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                             : idx === 1
                             ? "rounded-tr-[12px] rounded-tl-[4px] rounded-bl-[4px] rounded-br-[4px]"
                             : idx === 6
-                            ? "col-span-2 rounded-b-[12px] rounded-t-[4px]"
+                            ? "rounded-bl-[12px] rounded-tl-[4px] rounded-tr-[4px] rounded-br-[4px]"
+                            : idx === 7
+                            ? "rounded-br-[12px] rounded-tl-[4px] rounded-tr-[4px] rounded-bl-[4px]"
                             : "rounded-[4px]"
                           : idx === 0
                           ? "rounded-tl-[12px] rounded-tr-[4px] rounded-bl-[4px] rounded-br-[4px]"
-                          : idx === 1
-                          ? "rounded-tr-[12px] rounded-tl-[4px] rounded-bl-[4px] rounded-br-[4px] sm:rounded-tr-[4px]"
-                          : idx === 2
-                          ? "rounded-[4px] sm:rounded-tr-[12px] sm:rounded-tl-[4px] sm:rounded-bl-[4px] sm:rounded-br-[4px]"
-                          : idx === 6
-                          ? "col-span-2 sm:col-span-3 rounded-b-[12px] rounded-t-[4px]"
+                          : idx === 3
+                          ? "rounded-tr-[12px] rounded-tl-[4px] rounded-bl-[4px] rounded-br-[4px]"
+                          : idx === 4
+                          ? "rounded-bl-[12px] rounded-tl-[4px] rounded-tr-[4px] rounded-br-[4px]"
+                          : idx === 7
+                          ? "rounded-br-[12px] rounded-tl-[4px] rounded-tr-[4px] rounded-bl-[4px]"
                           : "rounded-[4px]"
-                      } p-2 text-left flex flex-col gap-0.5 cursor-pointer hover:opacity-90`}
+                      } p-2 text-left flex flex-col gap-0.5 cursor-pointer hover:opacity-90 min-w-0`}
                     >
                       <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold truncate">
                         {item.icon}
-                        {item.title}
+                        <span className="truncate">{item.title}</span>
                       </span>
                       <span
-                        className="text-[10px] font-mono-tabular"
+                        className="text-[10px] font-mono-tabular truncate"
                         style={{ color: colors.textSecondary }}
                       >
                         {item.sub}
@@ -1167,51 +1238,107 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="min-w-0">
                       <div
-                        className="text-xs font-semibold"
+                        className="text-xs font-semibold flex items-center gap-1.5 flex-wrap"
                         style={{ color: colors.textPrimary }}
                       >
-                        Manual Paths ({state.manualPaths.length})
+                        <span>Manual Paths ({state.manualPaths.length})</span>
+                        {state.pendingManualPaths.length > 0 && (
+                          <span
+                            className="text-[10px] font-mono-tabular px-1.5 py-0.5 rounded-full"
+                            style={{
+                              backgroundColor: colors.buttonPrimary,
+                              color: colors.buttonPrimaryText,
+                            }}
+                          >
+                            +{state.pendingManualPaths.length} staged
+                          </span>
+                        )}
                       </div>
                       <p
                         className="text-[11px]"
                         style={{ color: colors.textSecondary }}
                       >
-                        Drag on terrain to carve footpaths.
+                        Drag on terrain to sketch footpaths, then click Apply.
                       </p>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        disabled={state.manualPaths.length === 0}
+                        disabled={state.pendingManualPaths.length === 0}
+                        onClick={onApplyPendingPaths}
+                        title="Apply drawn paths to terrain"
+                        aria-label="Apply drawn paths"
+                        style={{
+                          backgroundColor: colors.buttonPrimary,
+                          color: colors.buttonPrimaryText,
+                          opacity: state.pendingManualPaths.length === 0 ? 0.45 : 1,
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed hover:opacity-90"
+                      >
+                        <Check className="w-3 h-3" />
+                        <span>
+                          Apply
+                          {state.pendingManualPaths.length > 0
+                            ? ` (${state.pendingManualPaths.length})`
+                            : ""}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={
+                          state.manualPaths.length === 0 &&
+                          state.pendingManualPaths.length === 0
+                        }
                         onClick={onUndoManualPath}
                         title="Undo manual path"
                         aria-label="Undo manual path"
                         style={{
                           backgroundColor: colors.nestedElementSurface,
                           color: colors.textPrimary,
-                          opacity: state.manualPaths.length === 0 ? 0.45 : 1,
+                          opacity:
+                            state.manualPaths.length === 0 &&
+                            state.pendingManualPaths.length === 0
+                              ? 0.45
+                              : 1,
                         }}
-                        className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
+                        className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
                       >
                         <Undo2 className="w-3 h-3" />
                         <span>Undo</span>
                       </button>
-                      <button
-                        type="button"
-                        disabled={state.manualPaths.length === 0}
-                        onClick={onClearManualPaths}
-                        title="Clear manual paths"
-                        aria-label="Clear manual paths"
-                        style={{
-                          backgroundColor: colors.buttonTertiarySubtle,
-                          color: colors.buttonTertiaryText,
-                          opacity: state.manualPaths.length === 0 ? 0.45 : 1,
-                        }}
-                        className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                        <span>Clear</span>
-                      </button>
+                      {state.pendingManualPaths.length > 0 ? (
+                        <button
+                          type="button"
+                          onClick={onClearPendingPaths}
+                          title="Discard staged path sketches"
+                          aria-label="Discard staged paths"
+                          style={{
+                            backgroundColor: colors.buttonTertiarySubtle,
+                            color: colors.buttonTertiaryText,
+                          }}
+                          className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                          <span>Discard</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={state.manualPaths.length === 0}
+                          onClick={onClearManualPaths}
+                          title="Clear manual paths"
+                          aria-label="Clear manual paths"
+                          style={{
+                            backgroundColor: colors.buttonTertiarySubtle,
+                            color: colors.buttonTertiaryText,
+                            opacity: state.manualPaths.length === 0 ? 0.45 : 1,
+                          }}
+                          className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Clear</span>
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -1348,51 +1475,108 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="min-w-0">
                       <div
-                        className="text-xs font-semibold"
+                        className="text-xs font-semibold flex items-center gap-1.5 flex-wrap"
                         style={{ color: colors.textPrimary }}
                       >
-                        Drawn Rivers ({state.manualRivers.length})
+                        <span>Drawn Rivers ({state.manualRivers.length})</span>
+                        {state.pendingManualRivers.length > 0 && (
+                          <span
+                            className="text-[10px] font-mono-tabular px-1.5 py-0.5 rounded-full"
+                            style={{
+                              backgroundColor: colors.buttonPrimary,
+                              color: colors.buttonPrimaryText,
+                            }}
+                          >
+                            +{state.pendingManualRivers.length} staged
+                          </span>
+                        )}
                       </div>
                       <p
                         className="text-[11px]"
                         style={{ color: colors.textSecondary }}
                       >
-                        Sloped 3D ribbons.
+                        Sketch sloped 3D channels, then click Apply.
                       </p>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        disabled={state.manualRivers.length === 0}
+                        disabled={state.pendingManualRivers.length === 0}
+                        onClick={onApplyPendingRivers}
+                        title="Apply drawn rivers to terrain"
+                        aria-label="Apply drawn rivers"
+                        style={{
+                          backgroundColor: colors.buttonPrimary,
+                          color: colors.buttonPrimaryText,
+                          opacity:
+                            state.pendingManualRivers.length === 0 ? 0.45 : 1,
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed hover:opacity-90"
+                      >
+                        <Check className="w-3 h-3" />
+                        <span>
+                          Apply
+                          {state.pendingManualRivers.length > 0
+                            ? ` (${state.pendingManualRivers.length})`
+                            : ""}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={
+                          state.manualRivers.length === 0 &&
+                          state.pendingManualRivers.length === 0
+                        }
                         onClick={onUndoManualRiver}
                         title="Undo manual river"
                         aria-label="Undo manual river"
                         style={{
                           backgroundColor: colors.nestedElementSurface,
                           color: colors.textPrimary,
-                          opacity: state.manualRivers.length === 0 ? 0.45 : 1,
+                          opacity:
+                            state.manualRivers.length === 0 &&
+                            state.pendingManualRivers.length === 0
+                              ? 0.45
+                              : 1,
                         }}
-                        className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
+                        className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
                       >
                         <Undo2 className="w-3 h-3" />
                         <span>Undo</span>
                       </button>
-                      <button
-                        type="button"
-                        disabled={state.manualRivers.length === 0}
-                        onClick={onClearManualRivers}
-                        title="Clear manual rivers"
-                        aria-label="Clear manual rivers"
-                        style={{
-                          backgroundColor: colors.buttonTertiarySubtle,
-                          color: colors.buttonTertiaryText,
-                          opacity: state.manualRivers.length === 0 ? 0.45 : 1,
-                        }}
-                        className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                        <span>Clear</span>
-                      </button>
+                      {state.pendingManualRivers.length > 0 ? (
+                        <button
+                          type="button"
+                          onClick={onClearPendingRivers}
+                          title="Discard staged river sketches"
+                          aria-label="Discard staged rivers"
+                          style={{
+                            backgroundColor: colors.buttonTertiarySubtle,
+                            color: colors.buttonTertiaryText,
+                          }}
+                          className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                          <span>Discard</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={state.manualRivers.length === 0}
+                          onClick={onClearManualRivers}
+                          title="Clear manual rivers"
+                          aria-label="Clear manual rivers"
+                          style={{
+                            backgroundColor: colors.buttonTertiarySubtle,
+                            color: colors.buttonTertiaryText,
+                            opacity: state.manualRivers.length === 0 ? 0.45 : 1,
+                          }}
+                          className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Clear</span>
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -1566,11 +1750,11 @@ export const ControlDock: React.FC<ControlDockProps> = ({
 
                   <div
                     className={`grid ${
-                      isSideDock ? "grid-cols-1 gap-y-2.5" : "grid-cols-2 gap-4"
+                      isSideDock ? "grid-cols-1 gap-y-2.5" : "grid-cols-3 gap-3.5"
                     }`}
                   >
                     <SliderRow
-                      label="Surface Brush Size"
+                      label="Brush Size"
                       valueLabel={`${state.waterBrushRadius.toFixed(1)}m`}
                       min={1.8}
                       max={14.0}
@@ -1581,70 +1765,147 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                       }
                     />
                     <SliderRow
-                      label="Basin Depth"
-                      valueLabel={`${state.waterBrushDepth.toFixed(2)}m`}
-                      min={0.3}
+                      label="Min Basin Depth"
+                      valueLabel={`${state.waterBrushDepthMin.toFixed(2)}m`}
+                      min={0.2}
                       max={4.0}
                       step={0.05}
-                      value={state.waterBrushDepth}
-                      onChange={(waterBrushDepth) =>
-                        onUpdateState({ waterBrushDepth })
-                      }
+                      value={state.waterBrushDepthMin}
+                      onChange={(val) => {
+                        const nextMax = Math.max(val, state.waterBrushDepthMax);
+                        onUpdateState({
+                          waterBrushDepthMin: val,
+                          waterBrushDepthMax: nextMax,
+                          waterBrushDepth: Number(((val + nextMax) * 0.5).toFixed(2)),
+                        });
+                      }}
+                    />
+                    <SliderRow
+                      label="Max Basin Depth"
+                      valueLabel={`${state.waterBrushDepthMax.toFixed(2)}m`}
+                      min={0.2}
+                      max={4.0}
+                      step={0.05}
+                      value={state.waterBrushDepthMax}
+                      onChange={(val) => {
+                        const nextMin = Math.min(state.waterBrushDepthMin, val);
+                        onUpdateState({
+                          waterBrushDepthMin: nextMin,
+                          waterBrushDepthMax: val,
+                          waterBrushDepth: Number(((nextMin + val) * 0.5).toFixed(2)),
+                        });
+                      }}
                     />
                   </div>
                 </div>
 
                 <div
                   style={{ backgroundColor: colors.cardSurface }}
-                  className={`${cardBottomRight("md:col-span-5")} p-3.5 flex flex-wrap items-center justify-between gap-2`}
+                  className={`${cardBottomRight("md:col-span-5")} p-3.5 flex flex-col justify-between gap-2.5`}
                 >
                   <div className="min-w-0">
                     <div
-                      className="text-xs font-semibold"
+                      className="text-xs font-semibold flex items-center gap-1.5 flex-wrap"
                       style={{ color: colors.textPrimary }}
                     >
-                      Painted Surfaces ({state.drawnWaters.length})
+                      <span>Painted Surfaces ({state.drawnWaters.length})</span>
+                      {state.pendingDrawnWaters.length > 0 && (
+                        <span
+                          className="text-[10px] font-mono-tabular px-1.5 py-0.5 rounded-full"
+                          style={{
+                            backgroundColor: colors.buttonPrimary,
+                            color: colors.buttonPrimaryText,
+                          }}
+                        >
+                          +{state.pendingDrawnWaters.length} staged
+                        </span>
+                      )}
                     </div>
                     <p
                       className="text-[11px]"
                       style={{ color: colors.textSecondary }}
                     >
-                      Paint lakes, cracked ice, or mud basins.
+                      Paint lakes, cracked ice, or mud basins, then click Apply.
                     </p>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                     <button
                       type="button"
-                      disabled={state.drawnWaters.length === 0}
+                      disabled={state.pendingDrawnWaters.length === 0}
+                      onClick={onApplyPendingWaters}
+                      title="Apply painted water, ice, or mud pools"
+                      aria-label="Apply painted surfaces"
+                      style={{
+                        backgroundColor: colors.buttonPrimary,
+                        color: colors.buttonPrimaryText,
+                        opacity: state.pendingDrawnWaters.length === 0 ? 0.45 : 1,
+                      }}
+                      className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed hover:opacity-90"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>
+                        Apply
+                        {state.pendingDrawnWaters.length > 0
+                          ? ` (${state.pendingDrawnWaters.length})`
+                          : ""}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        state.drawnWaters.length === 0 &&
+                        state.pendingDrawnWaters.length === 0
+                      }
                       onClick={onUndoDrawnWater}
                       title="Undo painted surface"
                       aria-label="Undo painted surface"
                       style={{
                         backgroundColor: colors.nestedElementSurface,
                         color: colors.textPrimary,
-                        opacity: state.drawnWaters.length === 0 ? 0.45 : 1,
+                        opacity:
+                          state.drawnWaters.length === 0 &&
+                          state.pendingDrawnWaters.length === 0
+                            ? 0.45
+                            : 1,
                       }}
-                      className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
+                      className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
                     >
                       <Undo2 className="w-3 h-3" />
                       <span>Undo</span>
                     </button>
-                    <button
-                      type="button"
-                      disabled={state.drawnWaters.length === 0}
-                      onClick={onClearDrawnWaters}
-                      title="Clear painted surfaces"
-                      aria-label="Clear painted surfaces"
-                      style={{
-                        backgroundColor: colors.buttonTertiarySubtle,
-                        color: colors.buttonTertiaryText,
-                        opacity: state.drawnWaters.length === 0 ? 0.45 : 1,
-                      }}
-                      className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                      <span>Clear</span>
-                    </button>
+                    {state.pendingDrawnWaters.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={onClearPendingWaters}
+                        title="Discard staged painted surfaces"
+                        aria-label="Discard staged surfaces"
+                        style={{
+                          backgroundColor: colors.buttonTertiarySubtle,
+                          color: colors.buttonTertiaryText,
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                        <span>Discard</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={state.drawnWaters.length === 0}
+                        onClick={onClearDrawnWaters}
+                        title="Clear painted surfaces"
+                        aria-label="Clear painted surfaces"
+                        style={{
+                          backgroundColor: colors.buttonTertiarySubtle,
+                          color: colors.buttonTertiaryText,
+                          opacity: state.drawnWaters.length === 0 ? 0.45 : 1,
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Clear</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1873,10 +2134,21 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                 >
                   <div>
                     <div
-                      className="text-xs font-semibold"
+                      className="text-xs font-semibold flex items-center gap-1.5 flex-wrap"
                       style={{ color: colors.textPrimary }}
                     >
-                      Placed &amp; Erased Objects
+                      <span>Placed &amp; Erased Objects</span>
+                      {state.pendingCustomPuddles.length > 0 && (
+                        <span
+                          className="text-[10px] font-mono-tabular px-1.5 py-0.5 rounded-full"
+                          style={{
+                            backgroundColor: colors.buttonPrimary,
+                            color: colors.buttonPrimaryText,
+                          }}
+                        >
+                          +{state.pendingCustomPuddles.length} ponds
+                        </span>
+                      )}
                     </div>
                     <p
                       className="text-[11px] font-mono-tabular mt-0.5"
@@ -1885,13 +2157,30 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                       {state.manualTrees.length} trees · {state.manualStones.length} stones · {state.customPuddles.length} ponds · {state.removedObjects.length} erased
                     </p>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {state.pendingCustomPuddles.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={onApplyPendingPuddles}
+                        title="Apply staged ponds to terrain"
+                        aria-label="Apply staged ponds"
+                        style={{
+                          backgroundColor: colors.buttonPrimary,
+                          color: colors.buttonPrimaryText,
+                        }}
+                        className="flex-1 py-1.5 px-2.5 inline-flex items-center justify-center gap-1 rounded-full text-[11px] font-semibold cursor-pointer hover:opacity-90"
+                      >
+                        <Check className="w-3 h-3" />
+                        <span>Apply ({state.pendingCustomPuddles.length})</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={
                         state.manualTrees.length === 0 &&
                         state.manualStones.length === 0 &&
                         state.customPuddles.length === 0 &&
+                        state.pendingCustomPuddles.length === 0 &&
                         state.removedObjects.length === 0
                       }
                       onClick={onUndoObjectBrush}
@@ -1904,6 +2193,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                           state.manualTrees.length === 0 &&
                           state.manualStones.length === 0 &&
                           state.customPuddles.length === 0 &&
+                          state.pendingCustomPuddles.length === 0 &&
                           state.removedObjects.length === 0
                             ? 0.45
                             : 1,
@@ -1919,6 +2209,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                         state.manualTrees.length === 0 &&
                         state.manualStones.length === 0 &&
                         state.customPuddles.length === 0 &&
+                        state.pendingCustomPuddles.length === 0 &&
                         state.removedObjects.length === 0
                       }
                       onClick={onResetObjectBrush}
@@ -1931,6 +2222,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                           state.manualTrees.length === 0 &&
                           state.manualStones.length === 0 &&
                           state.customPuddles.length === 0 &&
+                          state.pendingCustomPuddles.length === 0 &&
                           state.removedObjects.length === 0
                             ? 0.45
                             : 1,
@@ -2023,7 +2315,63 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                     />
                   </div>
 
-                  {state.landformKind !== "mountain" && (
+                  {state.landformKind === "mountain" ? (
+                    <div
+                      className={`grid ${
+                        isSideDock
+                          ? "grid-cols-1 gap-y-2.5"
+                          : "grid-cols-1 sm:grid-cols-2 gap-3"
+                      } items-center`}
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={state.mountainPathsEnabled}
+                        title="Carve multi-level terraced shelves with connecting mountain trails"
+                        aria-label="Toggle multi-level mountain paths"
+                        onClick={() =>
+                          onUpdateState(
+                            {
+                              mountainPathsEnabled: !state.mountainPathsEnabled,
+                            },
+                            { rebuildWorld: true }
+                          )
+                        }
+                        style={{
+                          backgroundColor: state.mountainPathsEnabled
+                            ? colors.buttonPrimary
+                            : colors.nestedElementSurface,
+                          color: state.mountainPathsEnabled
+                            ? colors.buttonPrimaryText
+                            : colors.textPrimary,
+                        }}
+                        className="w-full inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer transition-colors hover:opacity-90"
+                      >
+                        <Route className="w-3 h-3 shrink-0" />
+                        <span className="truncate">
+                          {state.mountainPathsEnabled
+                            ? `Mountain Paths: On (${state.mountainPathLevels} Levels)`
+                            : "Add Multi-Level Mountain Paths"}
+                        </span>
+                      </button>
+
+                      {state.mountainPathsEnabled && (
+                        <SliderRow
+                          label="Path Levels"
+                          valueLabel={`${state.mountainPathLevels} Levels`}
+                          min={2}
+                          max={5}
+                          step={1}
+                          value={state.mountainPathLevels}
+                          onChange={(mountainPathLevels) =>
+                            onUpdateState(
+                              { mountainPathLevels },
+                              { rebuildWorld: true }
+                            )
+                          }
+                        />
+                      )}
+                    </div>
+                  ) : (
                     <div
                       className={`grid ${
                         isSideDock ? "grid-cols-1 gap-y-2.5" : "grid-cols-2 gap-4"
@@ -2240,6 +2588,249 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                       <RotateCcw className="w-3 h-3" />
                       <span>Reset</span>
                     </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {state.brushMode === "remover" && (
+              <div className={twoColGrid}>
+                <div
+                  style={{ backgroundColor: colors.cardSurface }}
+                  className={`${cardBottomLeft("md:col-span-7")} p-3.5 flex flex-col gap-2.5`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span
+                      className="text-xs font-semibold"
+                      style={{ color: colors.textPrimary }}
+                    >
+                      Element to Erase (Generated &amp; User-Drawn)
+                    </span>
+                    <span
+                      className="text-[11px] font-mono-tabular"
+                      style={{ color: colors.textSecondary }}
+                    >
+                      Works separately per element
+                    </span>
+                  </div>
+
+                  <div
+                    className={`grid ${
+                      isSideDock ? "grid-cols-2" : "grid-cols-2 sm:grid-cols-5"
+                    } gap-[4px]`}
+                  >
+                    {(
+                      [
+                        {
+                          id: "tree" as RemoverTarget,
+                          label: "Trees",
+                          icon: <Trees className="w-3 h-3 shrink-0" />,
+                        },
+                        {
+                          id: "stone" as RemoverTarget,
+                          label: "Stones",
+                          icon: <Hexagon className="w-3 h-3 shrink-0" />,
+                        },
+                        {
+                          id: "pond" as RemoverTarget,
+                          label: "Pools",
+                          icon: <Droplets className="w-3 h-3 shrink-0" />,
+                        },
+                        {
+                          id: "path" as RemoverTarget,
+                          label: "Paths",
+                          icon: <Route className="w-3 h-3 shrink-0" />,
+                        },
+                        {
+                          id: "river" as RemoverTarget,
+                          label: "Rivers",
+                          icon: <Waves className="w-3 h-3 shrink-0" />,
+                        },
+                        {
+                          id: "water" as RemoverTarget,
+                          label: "Water/Ice/Mud",
+                          icon: <Snowflake className="w-3 h-3 shrink-0" />,
+                        },
+                        {
+                          id: "landform" as RemoverTarget,
+                          label: "Mountains",
+                          icon: <Mountain className="w-3 h-3 shrink-0" />,
+                        },
+                        {
+                          id: "biome" as RemoverTarget,
+                          label: "Biomes",
+                          icon: <Brush className="w-3 h-3 shrink-0" />,
+                        },
+                        {
+                          id: "sculpt" as RemoverTarget,
+                          label: "Sculpts",
+                          icon: <SlidersHorizontal className="w-3 h-3 shrink-0" />,
+                        },
+                        {
+                          id: "all" as RemoverTarget,
+                          label: "All",
+                          icon: <Layers className="w-3 h-3 shrink-0" />,
+                        },
+                      ] as const
+                    ).map((item, idx) => {
+                      const active = state.removerTarget === item.id;
+                      const rad = isSideDock
+                        ? idx === 0
+                          ? "rounded-tl-[10px] rounded-[4px]"
+                          : idx === 1
+                          ? "rounded-tr-[10px] rounded-[4px]"
+                          : idx === 8
+                          ? "rounded-bl-[10px] rounded-[4px]"
+                          : idx === 9
+                          ? "rounded-br-[10px] rounded-[4px]"
+                          : "rounded-[4px]"
+                        : idx === 0
+                        ? "rounded-tl-[10px] rounded-tr-[4px] rounded-bl-[4px] rounded-br-[4px]"
+                        : idx === 4
+                        ? "rounded-tr-[10px] rounded-tl-[4px] rounded-bl-[4px] rounded-br-[4px]"
+                        : idx === 5
+                        ? "rounded-bl-[10px] rounded-tl-[4px] rounded-tr-[4px] rounded-br-[4px]"
+                        : idx === 9
+                        ? "rounded-br-[10px] rounded-tl-[4px] rounded-tr-[4px] rounded-bl-[4px]"
+                        : "rounded-[4px]";
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() =>
+                            onUpdateState({ removerTarget: item.id })
+                          }
+                          title={`Erase only ${item.label}`}
+                          aria-label={`Erase ${item.label}`}
+                          style={{
+                            backgroundColor: active
+                              ? colors.buttonPrimary
+                              : colors.nestedElementSurface,
+                            color: active
+                              ? colors.buttonPrimaryText
+                              : colors.textPrimary,
+                          }}
+                          className={`${rad} px-2 py-1.5 inline-flex items-center justify-center gap-1 text-[11px] font-semibold cursor-pointer hover:opacity-90 min-w-0`}
+                        >
+                          {item.icon}
+                          <span className="truncate">{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div
+                  style={{ backgroundColor: colors.cardSurface }}
+                  className={`${cardBottomRight("md:col-span-5")} p-3.5 flex flex-col justify-between gap-2.5`}
+                >
+                  <SliderRow
+                    label="Remover Brush Size"
+                    valueLabel={`${state.removerBrushRadius.toFixed(1)}m`}
+                    min={1.0}
+                    max={20.0}
+                    step={0.5}
+                    value={state.removerBrushRadius}
+                    onChange={(removerBrushRadius) =>
+                      onUpdateState({ removerBrushRadius })
+                    }
+                  />
+
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span style={{ color: colors.textSecondary }}>
+                        {state.pendingRemoverStrokes.length > 0
+                          ? `${state.pendingRemoverStrokes.length} staged removal ${
+                              state.pendingRemoverStrokes.length === 1
+                                ? "stroke"
+                                : "strokes"
+                            }`
+                          : "Draw over areas to erase, then Apply"}
+                      </span>
+                      {(() => {
+                        const maskCount =
+                          state.removerTarget === "all"
+                            ? state.removedObjects.length
+                            : state.removedObjects.filter(
+                                (m) => m.target === state.removerTarget
+                              ).length;
+                        if (maskCount === 0) return null;
+                        return (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onRestoreRemovedTarget(state.removerTarget)
+                            }
+                            title="Restore erased generated items for this element"
+                            aria-label="Restore erased element"
+                            style={{ color: colors.textPrimary }}
+                            className="inline-flex items-center gap-1 font-semibold hover:opacity-80 cursor-pointer shrink-0"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Restore ({maskCount})</span>
+                          </button>
+                        );
+                      })()}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={state.pendingRemoverStrokes.length === 0}
+                        onClick={onApplyPendingRemovals}
+                        title="Apply staged removals"
+                        aria-label="Apply staged removals"
+                        style={{
+                          backgroundColor: colors.buttonPrimary,
+                          color: colors.buttonPrimaryText,
+                          opacity:
+                            state.pendingRemoverStrokes.length === 0 ? 0.45 : 1,
+                        }}
+                        className="flex-1 py-1.5 px-3 inline-flex items-center justify-center gap-1 rounded-full text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed hover:opacity-90"
+                      >
+                        <Check className="w-3 h-3" />
+                        <span>
+                          Apply Removal
+                          {state.pendingRemoverStrokes.length > 0
+                            ? ` (${state.pendingRemoverStrokes.length})`
+                            : ""}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={state.pendingRemoverStrokes.length === 0}
+                        onClick={onUndoPendingRemoval}
+                        title="Undo last removal stroke"
+                        aria-label="Undo removal stroke"
+                        style={{
+                          backgroundColor: colors.nestedElementSurface,
+                          color: colors.textPrimary,
+                          opacity:
+                            state.pendingRemoverStrokes.length === 0 ? 0.45 : 1,
+                        }}
+                        className="py-1.5 px-2.5 inline-flex items-center justify-center gap-1 rounded-full text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        <Undo2 className="w-3 h-3" />
+                        <span>Undo</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={state.pendingRemoverStrokes.length === 0}
+                        onClick={onClearPendingRemovals}
+                        title="Discard staged removal strokes"
+                        aria-label="Discard staged removals"
+                        style={{
+                          backgroundColor: colors.buttonTertiarySubtle,
+                          color: colors.buttonTertiaryText,
+                          opacity:
+                            state.pendingRemoverStrokes.length === 0 ? 0.45 : 1,
+                        }}
+                        className="py-1.5 px-2.5 inline-flex items-center justify-center gap-1 rounded-full text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        <X className="w-3 h-3" />
+                        <span>Clear</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -2570,7 +3161,9 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                           z.groundDetail !== undefined ||
                           z.pathCount !== undefined ||
                           z.mudCoverage !== undefined ||
-                          z.puddleDepth !== undefined)
+                          z.puddleDepth !== undefined ||
+                          z.puddleDepthMin !== undefined ||
+                          z.puddleDepthMax !== undefined)
                     );
                     const biome = z ? BIOME_PRESETS[z.biome] : null;
                     return (
@@ -2811,20 +3404,71 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                   />
                   <SliderRow
                     label={
-                      isChunkScope && primaryChunkCfg?.puddleDepth !== undefined
-                        ? "Chunk Depth *"
-                        : "Pool Depth"
+                      isChunkScope &&
+                      (primaryChunkCfg?.puddleDepthMin !== undefined ||
+                        primaryChunkCfg?.puddleDepth !== undefined)
+                        ? "Chunk Min Depth *"
+                        : "Min Basin Depth"
                     }
-                    valueLabel={`${effPuddleDepth.toFixed(2)}m`}
+                    valueLabel={`${effPuddleDepthMin.toFixed(2)}m`}
                     min={0.05}
                     max={12.0}
                     step={0.05}
-                    value={effPuddleDepth}
-                    onChange={(puddleDepth) =>
-                      isChunkScope
-                        ? onUpdateZoneTerrain(targetChunkKeys, { puddleDepth })
-                        : onUpdateState({ puddleDepth }, { rebuildWorld: true })
+                    value={effPuddleDepthMin}
+                    onChange={(val) => {
+                      const nextMax = Math.max(val, effPuddleDepthMax);
+                      const nextMid = Number(((val + nextMax) * 0.5).toFixed(2));
+                      if (isChunkScope) {
+                        onUpdateZoneTerrain(targetChunkKeys, {
+                          puddleDepthMin: val,
+                          puddleDepthMax: nextMax,
+                          puddleDepth: nextMid,
+                        });
+                      } else {
+                        onUpdateState(
+                          {
+                            puddleDepthMin: val,
+                            puddleDepthMax: nextMax,
+                            puddleDepth: nextMid,
+                          },
+                          { rebuildWorld: true }
+                        );
+                      }
+                    }}
+                  />
+                  <SliderRow
+                    label={
+                      isChunkScope &&
+                      (primaryChunkCfg?.puddleDepthMax !== undefined ||
+                        primaryChunkCfg?.puddleDepth !== undefined)
+                        ? "Chunk Max Depth *"
+                        : "Max Basin Depth"
                     }
+                    valueLabel={`${effPuddleDepthMax.toFixed(2)}m`}
+                    min={0.05}
+                    max={12.0}
+                    step={0.05}
+                    value={effPuddleDepthMax}
+                    onChange={(val) => {
+                      const nextMin = Math.min(effPuddleDepthMin, val);
+                      const nextMid = Number(((nextMin + val) * 0.5).toFixed(2));
+                      if (isChunkScope) {
+                        onUpdateZoneTerrain(targetChunkKeys, {
+                          puddleDepthMin: nextMin,
+                          puddleDepthMax: val,
+                          puddleDepth: nextMid,
+                        });
+                      } else {
+                        onUpdateState(
+                          {
+                            puddleDepthMin: nextMin,
+                            puddleDepthMax: val,
+                            puddleDepth: nextMid,
+                          },
+                          { rebuildWorld: true }
+                        );
+                      }
+                    }}
                   />
                 </div>
 
@@ -2925,6 +3569,62 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                           }
                         />
                       </div>
+                      <div
+                        className={`grid ${
+                          isSideDock
+                            ? "grid-cols-1 gap-y-2"
+                            : state.mountainPathsEnabled
+                            ? "grid-cols-2 gap-x-3.5 gap-y-2"
+                            : "grid-cols-1"
+                        } items-center`}
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={state.mountainPathsEnabled}
+                          title="Carve multi-level terraced shelves with connecting mountain paths"
+                          aria-label="Toggle terraced mountain paths"
+                          onClick={() =>
+                            onUpdateState(
+                              {
+                                mountainPathsEnabled: !state.mountainPathsEnabled,
+                              },
+                              { rebuildWorld: true }
+                            )
+                          }
+                          style={{
+                            backgroundColor: state.mountainPathsEnabled
+                              ? colors.buttonPrimary
+                              : colors.cardSurface,
+                            color: state.mountainPathsEnabled
+                              ? colors.buttonPrimaryText
+                              : colors.textPrimary,
+                          }}
+                          className="w-full inline-flex items-center justify-center gap-1.5 rounded-full px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer transition-colors hover:opacity-90"
+                        >
+                          <Route className="w-3 h-3 shrink-0" />
+                          <span className="truncate">
+                            {state.mountainPathsEnabled
+                              ? `Mountain Paths: On (${state.mountainPathLevels} Levels)`
+                              : "Mountain Level Paths: Off"}
+                          </span>
+                        </button>
+                        {state.mountainPathsEnabled && (
+                          <SliderRow
+                            label="Path Levels"
+                            valueLabel={`${state.mountainPathLevels} Levels`}
+                            min={2}
+                            max={5}
+                            step={1}
+                            value={state.mountainPathLevels}
+                            onChange={(mountainPathLevels) =>
+                              onUpdateState(
+                                { mountainPathLevels },
+                                { rebuildWorld: true }
+                              )
+                            }
+                          />
+                        )}
+                      </div>
                     </div>
                   );
                 })()}
@@ -2989,28 +3689,39 @@ export const ControlDock: React.FC<ControlDockProps> = ({
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between text-[11px]">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
                   <span style={{ color: colors.textSecondary }}>
                     Pool Placement
                   </span>
-                  {state.puddleMode === "custom" && (
-                    <button
-                      type="button"
-                      title={`Clear (${state.customPuddles.length})`}
-                      aria-label="Clear custom pools"
-                      onClick={() =>
-                        onUpdateState(
-                          { customPuddles: [] },
-                          { rebuildWorld: true }
-                        )
-                      }
-                      style={{ color: colors.textPrimary }}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold hover:opacity-80 cursor-pointer"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                      <span>Clear ({state.customPuddles.length})</span>
-                    </button>
-                  )}
+                  {state.puddleMode === "custom" &&
+                    (state.customPuddles.length > 0 ||
+                      state.pendingCustomPuddles.length > 0) && (
+                      <button
+                        type="button"
+                        title={`Clear (${state.customPuddles.length})`}
+                        aria-label="Clear custom pools"
+                        onClick={() => {
+                          onClearPendingPuddles();
+                          if (state.customPuddles.length > 0) {
+                            onUpdateState(
+                              { customPuddles: [] },
+                              { rebuildWorld: true }
+                            );
+                          }
+                        }}
+                        style={{ color: colors.textPrimary }}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold hover:opacity-80 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>
+                          Clear ({state.customPuddles.length}
+                          {state.pendingCustomPuddles.length > 0
+                            ? `+${state.pendingCustomPuddles.length}`
+                            : ""}
+                          )
+                        </span>
+                      </button>
+                    )}
                 </div>
 
                 <SegmentedSelector<PuddleMode>
@@ -3041,6 +3752,40 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                   }
                 />
 
+                {state.pendingCustomPuddles.length > 0 && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={onApplyPendingPuddles}
+                      title="Apply staged custom pools to terrain"
+                      aria-label="Apply staged custom pools"
+                      style={{
+                        backgroundColor: colors.buttonPrimary,
+                        color: colors.buttonPrimaryText,
+                      }}
+                      className="flex-1 inline-flex items-center justify-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer hover:opacity-90"
+                    >
+                      <Check className="w-3 h-3 shrink-0" />
+                      <span>
+                        Apply Pools ({state.pendingCustomPuddles.length})
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onClearPendingPuddles}
+                      title="Discard staged pools"
+                      aria-label="Discard staged pools"
+                      style={{
+                        backgroundColor: colors.buttonTertiarySubtle,
+                        color: colors.buttonTertiaryText,
+                      }}
+                      className="inline-flex items-center justify-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer hover:opacity-90"
+                    >
+                      <X className="w-3 h-3 shrink-0" />
+                    </button>
+                  </div>
+                )}
+
                 <button
                   type="button"
                   title="Separate Mud, Water & Ice into Mud1/Water1/Ice1 groups"
@@ -3067,6 +3812,34 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                     {state.separateSurfaceZones
                       ? "Separate Zones: On"
                       : "Separate Mud / Water / Ice"}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  title="Keep paths, rivers, and pools fixed in place when regenerating the world"
+                  aria-label="Keep elements in place when regenerating"
+                  aria-pressed={state.keepElementsInPlace}
+                  onClick={onToggleKeepElementsInPlace}
+                  style={{
+                    backgroundColor: state.keepElementsInPlace
+                      ? colors.buttonPrimary
+                      : colors.nestedElementSurface,
+                    color: state.keepElementsInPlace
+                      ? colors.buttonPrimaryText
+                      : colors.textPrimary,
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer transition-colors hover:opacity-90"
+                >
+                  {state.keepElementsInPlace ? (
+                    <Lock className="w-3 h-3 shrink-0" />
+                  ) : (
+                    <Unlock className="w-3 h-3 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {state.keepElementsInPlace
+                      ? "Keep Elements in Place: On"
+                      : "Keep Elements in Place: Off"}
                   </span>
                 </button>
               </div>

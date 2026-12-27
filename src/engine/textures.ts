@@ -1419,95 +1419,113 @@ export function createZoneTerrainTexture(
         }
       }
 
-      // Winding footpaths (with per-zone suppression)
+      // Winding footpaths (with per-zone suppression & mountain avoidance)
+      const mtnPathSuppress = evaluator.getMountainSuppressionAt(
+        worldX,
+        worldZ,
+        0.8
+      );
+      const procPathKeep = 1.0 - mtnPathSuppress;
       let pathMask = 0;
-      for (let i = 0; i < rowZPaths.length; i++) {
-        const rp = rowZPaths[i];
-        const d = Math.abs(worldX - rp.cx) * rp.invSlope;
-        if (d < rp.halfW * 1.5 + 0.35) {
-          const suppress =
-            rp.suppressZones.length > 0
-              ? evalSuppressRects(worldX, worldZ, rp.suppressZones)
-              : 0;
-          const m =
-            (1.0 -
-              smoothstep((d - rp.halfW * 0.65) / (rp.halfW * 0.85 + 0.35))) *
-            (1 - suppress);
-          if (m > pathMask) pathMask = m;
+
+      if (procPathKeep > 0.005) {
+        for (let i = 0; i < rowZPaths.length; i++) {
+          const rp = rowZPaths[i];
+          const d = Math.abs(worldX - rp.cx) * rp.invSlope;
+          if (d < rp.halfW * 1.5 + 0.35) {
+            const suppress =
+              rp.suppressZones.length > 0
+                ? evalSuppressRects(worldX, worldZ, rp.suppressZones)
+                : 0;
+            const m =
+              (1.0 -
+                smoothstep((d - rp.halfW * 0.65) / (rp.halfW * 0.85 + 0.35))) *
+              (1 - suppress) *
+              procPathKeep;
+            if (m > pathMask) pathMask = m;
+          }
         }
-      }
-      for (let i = 0; i < xPathTables.length; i++) {
-        const xp = xPathTables[i];
-        const d = Math.abs(worldZ - xp.coords[px]) * xp.invSlopes[px];
-        if (d < xp.halfW * 1.5 + 0.35) {
-          const suppress =
-            xp.suppressZones.length > 0
-              ? evalSuppressRects(worldX, worldZ, xp.suppressZones)
-              : 0;
-          const m =
-            (1.0 -
-              smoothstep((d - xp.halfW * 0.65) / (xp.halfW * 0.85 + 0.35))) *
-            (1 - suppress);
-          if (m > pathMask) pathMask = m;
+        for (let i = 0; i < xPathTables.length; i++) {
+          const xp = xPathTables[i];
+          const d = Math.abs(worldZ - xp.coords[px]) * xp.invSlopes[px];
+          if (d < xp.halfW * 1.5 + 0.35) {
+            const suppress =
+              xp.suppressZones.length > 0
+                ? evalSuppressRects(worldX, worldZ, xp.suppressZones)
+                : 0;
+            const m =
+              (1.0 -
+                smoothstep((d - xp.halfW * 0.65) / (xp.halfW * 0.85 + 0.35))) *
+              (1 - suppress) *
+              procPathKeep;
+            if (m > pathMask) pathMask = m;
+          }
+        }
+
+        // Per-zone local & linked inter-zone trails
+        for (let i = 0; i < zoneLocalPaths.length; i++) {
+          const zp = zoneLocalPaths[i];
+          if (
+            worldX < zp.minX ||
+            worldX > zp.maxX ||
+            worldZ < zp.minZ ||
+            worldZ > zp.maxZ
+          ) {
+            continue;
+          }
+          const fade =
+            zp.feather > 0
+              ? evalZoneFeatherMask(
+                  worldX,
+                  worldZ,
+                  zp.cx,
+                  zp.cz,
+                  zp.half,
+                  zp.feather
+                )
+              : 1.0;
+          if (fade <= 0.005) continue;
+          let bestSq = Infinity;
+          const pts = zp.points;
+          for (let j = 0; j < pts.length - 1; j++) {
+            const ax = pts[j].x;
+            const az = pts[j].z;
+            const vx = pts[j + 1].x - ax;
+            const vz = pts[j + 1].z - az;
+            const lenSq = vx * vx + vz * vz;
+            const t =
+              lenSq > 1e-6
+                ? Math.max(
+                    0,
+                    Math.min(
+                      1,
+                      ((worldX - ax) * vx + (worldZ - az) * vz) / lenSq
+                    )
+                  )
+                : 0;
+            const dx = worldX - (ax + vx * t);
+            const dz = worldZ - (az + vz * t);
+            const sq = dx * dx + dz * dz;
+            if (sq < bestSq) bestSq = sq;
+          }
+          const d = Math.sqrt(bestSq);
+          if (d < zp.halfWidth * 1.5 + 0.35) {
+            const m =
+              (1.0 -
+                smoothstep(
+                  (d - zp.halfWidth * 0.65) / (zp.halfWidth * 0.85 + 0.35)
+                )) *
+              fade *
+              procPathKeep;
+            if (m > pathMask) pathMask = m;
+          }
         }
       }
 
-      // Per-zone local & linked inter-zone trails
-      for (let i = 0; i < zoneLocalPaths.length; i++) {
-        const zp = zoneLocalPaths[i];
-        if (
-          worldX < zp.minX ||
-          worldX > zp.maxX ||
-          worldZ < zp.minZ ||
-          worldZ > zp.maxZ
-        ) {
-          continue;
-        }
-        const fade =
-          zp.feather > 0
-            ? evalZoneFeatherMask(
-                worldX,
-                worldZ,
-                zp.cx,
-                zp.cz,
-                zp.half,
-                zp.feather
-              )
-            : 1.0;
-        if (fade <= 0.005) continue;
-        let bestSq = Infinity;
-        const pts = zp.points;
-        for (let j = 0; j < pts.length - 1; j++) {
-          const ax = pts[j].x;
-          const az = pts[j].z;
-          const vx = pts[j + 1].x - ax;
-          const vz = pts[j + 1].z - az;
-          const lenSq = vx * vx + vz * vz;
-          const t =
-            lenSq > 1e-6
-              ? Math.max(
-                  0,
-                  Math.min(
-                    1,
-                    ((worldX - ax) * vx + (worldZ - az) * vz) / lenSq
-                  )
-                )
-              : 0;
-          const dx = worldX - (ax + vx * t);
-          const dz = worldZ - (az + vz * t);
-          const sq = dx * dx + dz * dz;
-          if (sq < bestSq) bestSq = sq;
-        }
-        const d = Math.sqrt(bestSq);
-        if (d < zp.halfWidth * 1.5 + 0.35) {
-          const m =
-            (1.0 -
-              smoothstep(
-                (d - zp.halfWidth * 0.65) / (zp.halfWidth * 0.85 + 0.35)
-              )) *
-            fade;
-          if (m > pathMask) pathMask = m;
-        }
+      // Multi-level terraced mountain trails & connecting ramps (when toggled on)
+      if (lf && lf.mountainW > 0.005 && evaluator.state.mountainPathsEnabled) {
+        const mtnTrail = evaluator.getMountainPathMaskAt(worldX, worldZ);
+        if (mtnTrail > pathMask) pathMask = mtnTrail;
       }
 
       // Manual hand-drawn footpaths
@@ -1549,6 +1567,13 @@ export function createZoneTerrainTexture(
               (d - mp.halfWidth * 0.65) / (mp.halfWidth * 0.85 + 0.35)
             );
           if (m > pathMask) pathMask = m;
+        }
+      }
+
+      if (pathMask > 0.005) {
+        const pathRem = evaluator.getPathRemovalFactor(worldX, worldZ);
+        if (pathRem > 0.001) {
+          pathMask *= 1 - pathRem;
         }
       }
 

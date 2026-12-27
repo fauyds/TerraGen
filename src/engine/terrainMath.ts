@@ -13,8 +13,9 @@ import {
   BrushPoint,
   LandformFeature,
   LandformKind,
-  ObjectBrushTarget,
   PuddleSite,
+  RemovedObjectMask,
+  RemoverTarget,
   SurfacePaintKind,
   WorldState,
   ZoneConfig,
@@ -23,6 +24,7 @@ import {
 } from "../types/world";
 import {
   fbm2D,
+  hash2D,
   hashZoneSeed,
   mulberry32,
   ridgedFbm2D,
@@ -344,61 +346,44 @@ export function generateMountainsForZones(
     const ridgeCircles: BrushCircle[] = [];
     const foothillCircles: BrushCircle[] = [];
 
-    const chunkMainPeaks = new Map<string, { x: number; z: number }>();
+    const chunkMainPeaks = new Map<
+      string,
+      { x: number; z: number; radius: number }
+    >();
 
-    // 1. Place primary summits, mid ridges, and foothills inside each selected chunk
+    // 1. Place ONE cohesive mountain per selected chunk (centered near chunk middle
+    //    with a broad sweeping base + tight organic shoulders around that same summit).
     for (let i = 0; i < comp.length; i++) {
       const z = comp[i];
       const zc = getZoneCenter(z.gx, z.gz);
       const zKey = makeZoneKey(z.gx, z.gz);
 
-      // Main alpine peak near interior of chunk
-      const mx = zc.x + (rng() - 0.5) * 20;
-      const mz = zc.z + (rng() - 0.5) * 20;
-      const mr = 12.5 + rng() * 6.5;
-      summitCircles.push({ x: mx, z: mz, radius: mr });
-      chunkMainPeaks.set(zKey, { x: mx, z: mz });
+      const mx = zc.x + (rng() - 0.5) * 9.0;
+      const mz = zc.z + (rng() - 0.5) * 9.0;
+      const baseR = 23.5 + rng() * 4.2;
+      summitCircles.push({ x: mx, z: mz, radius: baseR });
+      chunkMainPeaks.set(zKey, { x: mx, z: mz, radius: baseR });
 
-      // Secondary summit or twin peak in this chunk
-      const ang2 = rng() * Math.PI * 2;
-      const dist2 = 12 + rng() * 9;
-      const sx = Math.max(
-        zc.x - halfZone + 11,
-        Math.min(zc.x + halfZone - 11, mx + Math.cos(ang2) * dist2)
-      );
-      const sz = Math.max(
-        zc.z - halfZone + 11,
-        Math.min(zc.z + halfZone - 11, mz + Math.sin(ang2) * dist2)
-      );
-      if (rng() < 0.72) {
-        summitCircles.push({ x: sx, z: sz, radius: 10.5 + rng() * 5.0 });
-      } else {
-        ridgeCircles.push({ x: sx, z: sz, radius: 11.5 + rng() * 5.0 });
-      }
-
-      // 2-3 flanking ridge spurs & rocky foothill aprons
-      const spurCount = 2 + (rng() < 0.55 ? 1 : 0);
-      for (let s = 0; s < spurCount; s++) {
-        const sa = ang2 + Math.PI * 0.65 + s * 1.9 + (rng() - 0.5) * 0.6;
-        const sd = 10 + rng() * 11;
-        const fx = Math.max(
-          zc.x - halfZone + 9,
-          Math.min(zc.x + halfZone - 9, mx + Math.cos(sa) * sd)
+      // 2 tight organic shoulder buttresses tucked into the same mountain mass
+      // so the silhouette looks rugged and natural while staying ONE single mountain.
+      const baseAng = rng() * Math.PI * 2;
+      for (let s = 0; s < 2; s++) {
+        const sa = baseAng + s * (2.35 + rng() * 1.4);
+        const sd = 4.8 + rng() * 3.4;
+        const sx = Math.max(
+          zc.x - halfZone + 12,
+          Math.min(zc.x + halfZone - 12, mx + Math.cos(sa) * sd)
         );
-        const fz = Math.max(
-          zc.z - halfZone + 9,
-          Math.min(zc.z + halfZone - 9, mz + Math.sin(sa) * sd)
+        const sz = Math.max(
+          zc.z - halfZone + 12,
+          Math.min(zc.z + halfZone - 12, mz + Math.sin(sa) * sd)
         );
-        if (s === 0) {
-          ridgeCircles.push({ x: fx, z: fz, radius: 11.0 + rng() * 5.5 });
-        } else {
-          foothillCircles.push({ x: fx, z: fz, radius: 13.5 + rng() * 6.5 });
-        }
+        ridgeCircles.push({ x: sx, z: sz, radius: baseR * (0.76 + rng() * 0.14) });
       }
     }
 
-    // 2. Bridge orthogonally adjacent selected chunks with continuous ridge saddles
-    //    so multi-selected chunks merge into one unified mountain range.
+    // 2. When 2+ adjacent chunks are selected together, bridge their peaks cleanly
+    //    across the shared border so the mountains stick together into one connected massif.
     for (let i = 0; i < comp.length; i++) {
       const z = comp[i];
       const zKey = makeZoneKey(z.gx, z.gz);
@@ -415,25 +400,30 @@ export function generateMountainsForZones(
         const pB = chunkMainPeaks.get(nk);
         if (!pB) continue;
 
-        const steps = 3;
-        for (let st = 1; st <= steps; st++) {
-          const u = st / (steps + 1);
-          const jitter = (rng() - 0.5) * 7.5;
-          const dx = pB.x - pA.x;
-          const dz = pB.z - pA.z;
-          const len = Math.hypot(dx, dz) || 1;
-          const bx = pA.x + dx * u + (-dz / len) * jitter;
-          const bz = pA.z + dz * u + (dx / len) * jitter;
-          const br = 12.0 + rng() * 5.5;
-          if (st === 2 && rng() < 0.6) {
-            summitCircles.push({ x: bx, z: bz, radius: br * 0.92 });
-          } else {
-            ridgeCircles.push({ x: bx, z: bz, radius: br });
-          }
+        const dx = pB.x - pA.x;
+        const dz = pB.z - pA.z;
+        const len = Math.hypot(dx, dz) || 1;
+        const nx = -dz / len;
+        const nz = dx / len;
+        const avgR = (pA.radius + pB.radius) * 0.5;
+
+        // Smooth saddle ridge & broad connecting base linking peak A to peak B
+        const saddleSteps = [0.3, 0.5, 0.7];
+        for (let st = 0; st < saddleSteps.length; st++) {
+          const u = saddleSteps[st];
+          const jitter = (rng() - 0.5) * 4.5;
+          const bx = pA.x + dx * u + nx * jitter;
+          const bz = pA.z + dz * u + nz * jitter;
+          const isMid = st === 1;
+          ridgeCircles.push({
+            x: bx,
+            z: bz,
+            radius: avgR * (isMid ? 0.88 : 0.8),
+          });
           foothillCircles.push({
-            x: bx + (rng() - 0.5) * 6,
-            z: bz + (rng() - 0.5) * 6,
-            radius: br * 1.22,
+            x: bx + nx * (rng() - 0.5) * 4.0,
+            z: bz + nz * (rng() - 0.5) * 4.0,
+            radius: avgR * (isMid ? 1.05 : 0.94),
           });
         }
       }
@@ -443,9 +433,9 @@ export function generateMountainsForZones(
       out.push({
         id: `gen_mtn_${ts}_${variant}_${compIdx}_base`,
         kind: "mountain",
-        height: Math.max(3.5, baseHeight * 0.46),
+        height: Math.max(3.8, baseHeight * 0.54),
         craterDepth: 0,
-        roughness: Math.max(0.15, roughness * 0.8),
+        roughness: Math.max(0.15, roughness * 0.82),
         fillLevel: 0,
         circles: foothillCircles,
       });
@@ -454,7 +444,7 @@ export function generateMountainsForZones(
       out.push({
         id: `gen_mtn_${ts}_${variant}_${compIdx}_ridge`,
         kind: "mountain",
-        height: Math.max(5.0, baseHeight * 0.74),
+        height: Math.max(5.2, baseHeight * 0.72),
         craterDepth: 0,
         roughness: Math.max(0.2, roughness * 0.92),
         fillLevel: 0,
@@ -513,6 +503,39 @@ export interface LandformVisualSample {
   mudVolcanoInner: number;
 }
 
+interface MountainRampStep {
+  startAngle: number;
+  angSpan: number;
+  dir: 1 | -1;
+}
+
+interface MountainRampAnchor {
+  x: number;
+  z: number;
+  radius: number;
+  steps: MountainRampStep[];
+}
+
+interface MountainLevelMeta {
+  baseE: number;
+  widthMult: number;
+  undulAmp: number;
+  undulFreq: number;
+  undulSeed: number;
+  minGap: number;
+}
+
+interface MountainClusterInfo {
+  landformIndices: number[];
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  peakHeight: number;
+  levels: MountainLevelMeta[];
+  rampAnchors: MountainRampAnchor[];
+}
+
 export class TerrainEvaluator {
   public readonly state: WorldState;
   public readonly activeZones: ZoneConfig[];
@@ -528,6 +551,10 @@ export class TerrainEvaluator {
   public readonly zonePaths: EvaluatedZonePath[];
 
   private hasCustomZoneTerrain = false;
+  private pathRemovalMasks: RemovedObjectMask[] = [];
+  private riverRemovalMasks: RemovedObjectMask[] = [];
+  private mountainLandforms: EvaluatedLandform[] = [];
+  private mountainClusters: MountainClusterInfo[] = [];
   private sculptNx = 0;
   private sculptNz = 0;
   private sculptCellSize = 1.5;
@@ -537,6 +564,13 @@ export class TerrainEvaluator {
 
   constructor(state: WorldState) {
     this.state = state;
+    const allRemoved = state.removedObjects ?? [];
+    this.pathRemovalMasks = allRemoved.filter(
+      (m) => m.target === "path" || m.target === "all"
+    );
+    this.riverRemovalMasks = allRemoved.filter(
+      (m) => m.target === "river" || m.target === "all"
+    );
     this.activeZones = Object.values(state.zones).sort(
       (a, b) => a.gz - b.gz || a.gx - b.gx
     );
@@ -548,6 +582,10 @@ export class TerrainEvaluator {
     this.manualPaths = this.buildManualPaths();
     this.buildSculptGrid();
     this.evaluatedLandforms = this.buildEvaluatedLandforms();
+    this.mountainLandforms = this.evaluatedLandforms.filter(
+      (f) => f.kind === "mountain"
+    );
+    this.mountainClusters = this.buildMountainClusters();
     this.landformCraters = this.buildLandformCraters();
     this.drawnWaters = this.buildDrawnWaters();
     this.evaluatedRivers = this.buildAllRivers();
@@ -555,6 +593,14 @@ export class TerrainEvaluator {
     const computedPaths = this.computePathDefinitions();
     this.pathDefs = computedPaths.globalDefs;
     this.zonePaths = computedPaths.zoneLocalPaths;
+  }
+
+  private getLayoutSeed(): number {
+    return this.state.keepElementsInPlace &&
+      typeof this.state.lockedLayoutSeed === "number" &&
+      Number.isFinite(this.state.lockedLayoutSeed)
+      ? this.state.lockedLayoutSeed
+      : this.state.seed;
   }
 
   private computeBounds(): WorldBounds {
@@ -1217,12 +1263,512 @@ export class TerrainEvaluator {
     return { deltaH, normDist: u, craterNorm };
   }
 
+  private buildMountainClusters(): MountainClusterInfo[] {
+    const mtnIndices: number[] = [];
+    for (let i = 0; i < this.evaluatedLandforms.length; i++) {
+      if (this.evaluatedLandforms[i].kind === "mountain") {
+        mtnIndices.push(i);
+      }
+    }
+    if (mtnIndices.length === 0) return [];
+
+    const levelCount = Math.max(
+      2,
+      Math.min(5, Math.round(this.state.mountainPathLevels ?? 3))
+    );
+
+    const visited = new Set<number>();
+    const clusters: MountainClusterInfo[] = [];
+
+    for (let idx = 0; idx < mtnIndices.length; idx++) {
+      const startI = mtnIndices[idx];
+      if (visited.has(startI)) continue;
+      const comp: number[] = [];
+      const queue: number[] = [startI];
+      visited.add(startI);
+
+      while (queue.length > 0) {
+        const curI = queue.shift()!;
+        comp.push(curI);
+        const curF = this.evaluatedLandforms[curI];
+        for (let j = 0; j < mtnIndices.length; j++) {
+          const candI = mtnIndices[j];
+          if (visited.has(candI)) continue;
+          const candF = this.evaluatedLandforms[candI];
+          const overlap =
+            curF.minX - 4 <= candF.maxX &&
+            curF.maxX + 4 >= candF.minX &&
+            curF.minZ - 4 <= candF.maxZ &&
+            curF.maxZ + 4 >= candF.minZ;
+          if (overlap) {
+            visited.add(candI);
+            queue.push(candI);
+          }
+        }
+      }
+
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      let maxBaseH = 5.0;
+      for (let i = 0; i < comp.length; i++) {
+        const f = this.evaluatedLandforms[comp[i]];
+        if (f.minX < minX) minX = f.minX;
+        if (f.maxX > maxX) maxX = f.maxX;
+        if (f.minZ < minZ) minZ = f.minZ;
+        if (f.maxZ > maxZ) maxZ = f.maxZ;
+        if (f.height > maxBaseH) maxBaseH = f.height;
+      }
+
+      // Deterministic per-cluster RNG for organically randomized path level heights,
+      // gentle contour undulations, per-level widths, and switchback ramp angles.
+      const clRng = mulberry32(
+        hashZoneSeed(
+          this.state.seed,
+          Math.round((minX + maxX) * 0.5),
+          Math.round((minZ + maxZ) * 0.5),
+          7331 + comp.length * 41 + levelCount * 19
+        )
+      );
+
+      const bandMin = 0.13;
+      const bandMax = 0.77;
+      const bandSpan = bandMax - bandMin;
+      const slot = bandSpan / levelCount;
+      const minGap = Math.max(0.095, slot * 0.56);
+
+      const rawBases: number[] = [];
+      for (let k = 0; k < levelCount; k++) {
+        const slotStart = bandMin + k * slot;
+        const jittered = slotStart + (0.18 + clRng() * 0.64) * slot;
+        rawBases.push(jittered);
+      }
+      // Enforce clean minimum vertical separation so randomized levels never collide
+      for (let k = 1; k < levelCount; k++) {
+        if (rawBases[k] - rawBases[k - 1] < minGap) {
+          rawBases[k] = rawBases[k - 1] + minGap;
+        }
+      }
+      if (rawBases[levelCount - 1] > 0.8) {
+        const excess = rawBases[levelCount - 1] - 0.8;
+        for (let k = 0; k < levelCount; k++) {
+          rawBases[k] = Math.max(0.11, rawBases[k] - excess);
+        }
+      }
+
+      const levels: MountainLevelMeta[] = rawBases.map((baseE, k) => {
+        const prevGap = k > 0 ? baseE - rawBases[k - 1] : Math.max(0.14, baseE - 0.04);
+        const nextGap =
+          k < levelCount - 1
+            ? rawBases[k + 1] - baseE
+            : Math.max(0.14, 0.9 - baseE);
+        const localGap = Math.min(prevGap, nextGap);
+        return {
+          baseE,
+          widthMult: 0.82 + clRng() * 0.36,
+          undulAmp: Math.min(localGap * 0.24, 0.02 + clRng() * 0.026),
+          undulFreq: 0.036 + clRng() * 0.026,
+          undulSeed:
+            this.state.seed +
+            4421 +
+            k * 137 +
+            Math.floor(clRng() * 997),
+          minGap: localGap,
+        };
+      });
+
+      // Pick well-spaced summit anchors inside this cluster for randomized switchback ramps
+      const candidates: Array<{ x: number; z: number; radius: number; h: number }> = [];
+      for (let i = 0; i < comp.length; i++) {
+        const f = this.evaluatedLandforms[comp[i]];
+        if (f.height < maxBaseH * 0.82) continue;
+        for (let c = 0; c < f.circles.length; c++) {
+          const ci = f.circles[c];
+          candidates.push({
+            x: ci.x,
+            z: ci.z,
+            radius: Math.max(4.0, ci.radius),
+            h: f.height,
+          });
+        }
+      }
+      candidates.sort((a, b) => b.h - a.h || b.radius - a.radius);
+      const rampAnchors: MountainRampAnchor[] = [];
+      for (let i = 0; i < candidates.length; i++) {
+        const cand = candidates[i];
+        let tooClose = false;
+        for (let k = 0; k < rampAnchors.length; k++) {
+          if (
+            Math.hypot(cand.x - rampAnchors[k].x, cand.z - rampAnchors[k].z) <
+            20.0
+          ) {
+            tooClose = true;
+            break;
+          }
+        }
+        if (!tooClose) {
+          const aRng = mulberry32(
+            hashZoneSeed(
+              this.state.seed,
+              Math.round(cand.x * 2),
+              Math.round(cand.z * 2),
+              6151
+            )
+          );
+          let curAngle = aRng() * Math.PI * 2;
+          const steps: MountainRampStep[] = [];
+          for (let k = 0; k < levelCount; k++) {
+            const dir: 1 | -1 = aRng() < 0.5 ? 1 : -1;
+            const angSpan = 0.68 + aRng() * 0.6;
+            steps.push({
+              startAngle: curAngle,
+              angSpan,
+              dir,
+            });
+            // Advance angle organically around the peak for the next tier's switchback
+            curAngle += dir * (angSpan + 0.65 + aRng() * 1.45);
+          }
+          rampAnchors.push({
+            x: cand.x,
+            z: cand.z,
+            radius: cand.radius,
+            steps,
+          });
+        }
+      }
+
+      clusters.push({
+        landformIndices: comp,
+        minX,
+        maxX,
+        minZ,
+        maxZ,
+        peakHeight: Math.max(5.0, maxBaseH * 1.12),
+        levels,
+        rampAnchors,
+      });
+    }
+
+    return clusters;
+  }
+
+  private evalMountainMacroSlope(u: number): number {
+    const profileAt = (uVal: number): number => {
+      const ap = Math.pow(1.0 - smoothstep(uVal), 1.35);
+      const sp = Math.pow(Math.max(0, 1.0 - uVal * 1.12), 2.15);
+      return ap * 0.72 + sp * 0.44;
+    };
+    const u0 = Math.max(0, u - 0.025);
+    const u1 = Math.min(1, u + 0.025);
+    return Math.abs(profileAt(u0) - profileAt(u1)) / Math.max(0.01, u1 - u0);
+  }
+
+  private evalLevelElevationAt(
+    meta: MountainLevelMeta,
+    x: number,
+    z: number
+  ): number {
+    const wave =
+      fbm2D(x * meta.undulFreq, z * meta.undulFreq, meta.undulSeed, 2) *
+      meta.undulAmp;
+    return Math.max(0.09, Math.min(0.84, meta.baseE + wave));
+  }
+
+  public evalMountainTerraceAt(
+    x: number,
+    z: number
+  ): { deltaH: number; pathMask: number } | null {
+    const clusters = this.mountainClusters;
+    if (clusters.length === 0) return null;
+
+    let bestDeltaH = 0;
+    let bestPathMask = 0;
+    let hitAny = false;
+
+    for (let cIdx = 0; cIdx < clusters.length; cIdx++) {
+      const cl = clusters[cIdx];
+      if (x < cl.minX || x > cl.maxX || z < cl.minZ || z > cl.maxZ) continue;
+
+      let rawH = -Infinity;
+      let winU = 1.0;
+      let winR = 14.0;
+      let winFeatH = cl.peakHeight;
+      let clusterHit = false;
+
+      for (let i = 0; i < cl.landformIndices.length; i++) {
+        const fIdx = cl.landformIndices[i];
+        const f = this.evaluatedLandforms[fIdx];
+        const res = this.evalSingleLandform(f, fIdx, x, z);
+        if (!res) continue;
+        if (!clusterHit || res.deltaH > rawH) {
+          rawH = res.deltaH;
+          winU = res.normDist;
+          winFeatH = f.height;
+          clusterHit = true;
+          let bestCircleR = 14.0;
+          let bestD = Infinity;
+          for (let ci = 0; ci < f.circles.length; ci++) {
+            const c = f.circles[ci];
+            const r = Math.max(2.0, c.radius);
+            const d = Math.hypot(x - c.x, z - c.z) / r;
+            if (d < bestD) {
+              bestD = d;
+              bestCircleR = r;
+            }
+          }
+          winR = bestCircleR;
+        }
+      }
+
+      if (!clusterHit || rawH <= 0.001) continue;
+      hitAny = true;
+
+      if (!this.state.mountainPathsEnabled) {
+        if (rawH > bestDeltaH) bestDeltaH = rawH;
+        continue;
+      }
+
+      const e = rawH / cl.peakHeight;
+      if (e <= 0.015) {
+        if (rawH > bestDeltaH) bestDeltaH = rawH;
+        continue;
+      }
+
+      const dProfDu = this.evalMountainMacroSlope(winU);
+      const gradE = Math.max(
+        0.02,
+        Math.min(0.15, (dProfDu * (winFeatH / cl.peakHeight)) / Math.max(4.0, winR))
+      );
+
+      const levels = cl.levels;
+      const desiredPathHalfW = Math.max(
+        0.9,
+        Math.min(2.0, this.state.pathWidth * 0.4)
+      );
+
+      // Evaluate local undulating target height for each randomized level
+      let nearestIdx = 0;
+      let nearestE = this.evalLevelElevationAt(levels[0], x, z);
+      let nearestDe = Math.abs(e - nearestE);
+      const localLevelEs: number[] = [nearestE];
+      for (let k = 1; k < levels.length; k++) {
+        const lk = this.evalLevelElevationAt(levels[k], x, z);
+        localLevelEs.push(lk);
+        const de = Math.abs(e - lk);
+        if (de < nearestDe) {
+          nearestDe = de;
+          nearestE = lk;
+          nearestIdx = k;
+        }
+      }
+
+      const winMeta = levels[nearestIdx];
+      const levelStepWorld = winMeta.minGap / gradE;
+      const pathHalfW = Math.min(
+        desiredPathHalfW * winMeta.widthMult,
+        levelStepWorld * 0.27
+      );
+      const terraceHalfW = Math.min(pathHalfW * 2.15, levelStepWorld * 0.46);
+
+      let finalE = e;
+      let pathMask = 0;
+
+      // 1. Terraced horizontal-ish shelves & winding contour trails on each level
+      const worldDist = nearestDe / gradE;
+      if (worldDist < terraceHalfW) {
+        const flatR = pathHalfW * 0.92;
+        const tShelf =
+          worldDist <= flatR
+            ? 1.0
+            : 1.0 -
+              smoothstep(
+                (worldDist - flatR) / Math.max(0.25, terraceHalfW - flatR)
+              );
+        finalE = e * (1.0 - tShelf * 0.94) + nearestE * (tShelf * 0.94);
+
+        const pM =
+          1.0 -
+          smoothstep(
+            (worldDist - pathHalfW * 0.58) / (pathHalfW * 0.65 + 0.25)
+          );
+        if (pM > pathMask) pathMask = pM;
+      }
+
+      // 2. Randomized switchback ramps climbing from Ground -> Level 1 -> Level 2 -> ...
+      let anchor: MountainRampAnchor | null = null;
+      let bestAnchorDist = Infinity;
+      for (let a = 0; a < cl.rampAnchors.length; a++) {
+        const an = cl.rampAnchors[a];
+        const d = Math.hypot(x - an.x, z - an.z);
+        if (d < bestAnchorDist) {
+          bestAnchorDist = d;
+          anchor = an;
+        }
+      }
+      if (
+        anchor &&
+        bestAnchorDist > 1.2 &&
+        bestAnchorDist < anchor.radius * 1.45
+      ) {
+        const ang = Math.atan2(z - anchor.z, x - anchor.x);
+        const angPad = 0.18;
+
+        for (let k = 0; k < levels.length; k++) {
+          const ePrev = k === 0 ? 0.03 : localLevelEs[k - 1];
+          const eNext = localLevelEs[k];
+          if (e < ePrev - 0.12 || e > eNext + 0.12) continue;
+
+          const step = anchor.steps[k];
+          if (!step) continue;
+          const rawDiff =
+            ((((ang - step.startAngle) * step.dir) % (Math.PI * 2)) +
+              Math.PI * 3) %
+              (Math.PI * 2) -
+            Math.PI;
+          if (rawDiff < -angPad || rawDiff > step.angSpan + angPad) continue;
+
+          const uAng = Math.max(0, Math.min(1, rawDiff / step.angSpan));
+          const endBlend =
+            rawDiff < 0
+              ? 1.0 - smoothstep(-rawDiff / angPad)
+              : rawDiff > step.angSpan
+              ? 1.0 - smoothstep((rawDiff - step.angSpan) / angPad)
+              : 1.0;
+          const eRamp = ePrev + smoothstep(uAng) * (eNext - ePrev);
+          const rampDist = Math.abs(e - eRamp) / gradE;
+          const rampPathW = desiredPathHalfW * 0.92;
+          const rampTerraceW = rampPathW * 1.95;
+          if (rampDist < rampTerraceW) {
+            const rShelf =
+              (1.0 -
+                smoothstep(
+                  Math.max(
+                    0,
+                    (rampDist - rampPathW * 0.7) /
+                      Math.max(0.25, rampTerraceW - rampPathW * 0.7)
+                  )
+                )) *
+              endBlend;
+            finalE = finalE * (1.0 - rShelf * 0.9) + eRamp * (rShelf * 0.9);
+            const rPath =
+              (1.0 -
+                smoothstep(
+                  (rampDist - rampPathW * 0.55) / (rampPathW * 0.6 + 0.25)
+                )) *
+              endBlend;
+            if (rPath > pathMask) pathMask = rPath;
+          }
+        }
+      }
+
+      const footFade = smoothstep(Math.max(0, Math.min(1, (e - 0.015) / 0.06)));
+      const terracedH = Math.max(0, finalE * cl.peakHeight);
+      const blendedH = rawH * (1.0 - footFade) + terracedH * footFade;
+      const blendedPath = pathMask * footFade;
+
+      if (blendedH > bestDeltaH) bestDeltaH = blendedH;
+      if (blendedPath > bestPathMask) bestPathMask = blendedPath;
+    }
+
+    return hitAny ? { deltaH: bestDeltaH, pathMask: bestPathMask } : null;
+  }
+
+  public getMountainPathMaskAt(x: number, z: number): number {
+    if (!this.state.mountainPathsEnabled || this.mountainClusters.length === 0) {
+      return 0;
+    }
+    const res = this.evalMountainTerraceAt(x, z);
+    return res ? res.pathMask : 0;
+  }
+
+  public getMountainSuppressionAt(
+    x: number,
+    z: number,
+    extraMargin = 0
+  ): number {
+    const mtns = this.mountainLandforms;
+    if (mtns.length === 0) return 0;
+    let minU = Infinity;
+    for (let i = 0; i < mtns.length; i++) {
+      const f = mtns[i];
+      if (
+        x < f.minX - extraMargin ||
+        x > f.maxX + extraMargin ||
+        z < f.minZ - extraMargin ||
+        z > f.maxZ + extraMargin
+      ) {
+        continue;
+      }
+      for (let cIdx = 0; cIdx < f.circles.length; cIdx++) {
+        const c = f.circles[cIdx];
+        const r = Math.max(2.0, c.radius) + extraMargin;
+        const dx = x - c.x;
+        const dz = z - c.z;
+        if (Math.abs(dx) >= r || Math.abs(dz) >= r) continue;
+        const u = Math.hypot(dx, dz) / r;
+        if (u < minU) minU = u;
+      }
+    }
+    if (minU >= 1.0) return 0;
+    return 1.0 - smoothstep(Math.max(0, (minU - 0.76) / 0.24));
+  }
+
+  public isOnMountain(x: number, z: number, extraMargin = 0): boolean {
+    return this.getMountainSuppressionAt(x, z, extraMargin) > 0.15;
+  }
+
+  public getRiverEffectiveRemovalFactor(
+    x: number,
+    z: number,
+    isManual: boolean
+  ): number {
+    const rem = this.getRiverRemovalFactor(x, z);
+    if (isManual || this.mountainLandforms.length === 0) return rem;
+    const mtn = this.getMountainSuppressionAt(x, z, 2.2);
+    return mtn > rem ? mtn : rem;
+  }
+
+  public getNonMountainBaseTerrainHeight(x: number, z: number): number {
+    let lfDelta = 0;
+    const list = this.evaluatedLandforms;
+    if (list && list.length > 0) {
+      let maxH = -Infinity;
+      let hasHit = false;
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].kind === "mountain") continue;
+        const res = this.evalSingleLandform(list[i], i, x, z);
+        if (!res) continue;
+        if (!hasHit || res.deltaH > maxH) {
+          maxH = res.deltaH;
+          hasHit = true;
+        }
+      }
+      if (hasHit) lfDelta = maxH;
+    }
+    return (
+      this.computeRawBaseTerrainHeight(x, z) +
+      this.getSculptDelta(x, z) +
+      lfDelta
+    );
+  }
+
   public getLandformHeightDelta(x: number, z: number): number {
     const list = this.evaluatedLandforms;
     if (!list || list.length === 0) return 0;
     let maxH = -Infinity;
     let hasHit = false;
+
+    if (this.mountainClusters.length > 0) {
+      const mtnRes = this.evalMountainTerraceAt(x, z);
+      if (mtnRes) {
+        maxH = mtnRes.deltaH;
+        hasHit = true;
+      }
+    }
+
     for (let i = 0; i < list.length; i++) {
+      if (list[i].kind === "mountain") continue;
       const res = this.evalSingleLandform(list[i], i, x, z);
       if (!res) continue;
       if (!hasHit || res.deltaH > maxH) {
@@ -1347,7 +1893,7 @@ export class TerrainEvaluator {
   }
 
   public isObjectRemoved(
-    target: ObjectBrushTarget,
+    target: RemoverTarget,
     x: number,
     z: number
   ): boolean {
@@ -1363,6 +1909,48 @@ export class TerrainEvaluator {
       }
     }
     return false;
+  }
+
+  public getPathRemovalFactor(x: number, z: number): number {
+    const masks = this.pathRemovalMasks;
+    if (masks.length === 0) return 0;
+    let best = 0;
+    for (let i = 0; i < masks.length; i++) {
+      const m = masks[i];
+      const outer = m.radius + 1.25;
+      const dx = x - m.x;
+      const dz = z - m.z;
+      if (Math.abs(dx) >= outer || Math.abs(dz) >= outer) continue;
+      const d = Math.hypot(dx, dz);
+      if (d >= outer) continue;
+      const inner = Math.max(0.2, m.radius * 0.72);
+      const w =
+        d <= inner ? 1.0 : 1.0 - smoothstep((d - inner) / (outer - inner));
+      if (w > best) best = w;
+      if (best >= 0.999) return 1;
+    }
+    return best;
+  }
+
+  public getRiverRemovalFactor(x: number, z: number): number {
+    const masks = this.riverRemovalMasks;
+    if (masks.length === 0) return 0;
+    let best = 0;
+    for (let i = 0; i < masks.length; i++) {
+      const m = masks[i];
+      const outer = m.radius + 1.6;
+      const dx = x - m.x;
+      const dz = z - m.z;
+      if (Math.abs(dx) >= outer || Math.abs(dz) >= outer) continue;
+      const d = Math.hypot(dx, dz);
+      if (d >= outer) continue;
+      const inner = Math.max(0.2, m.radius * 0.72);
+      const w =
+        d <= inner ? 1.0 : 1.0 - smoothstep((d - inner) / (outer - inner));
+      if (w > best) best = w;
+      if (best >= 0.999) return 1;
+    }
+    return best;
   }
 
   // ---- Drawn Water Bodies (Custom Lakes / Ponds) ----
@@ -1516,16 +2104,22 @@ export class TerrainEvaluator {
       arcLens[i] = accumLen;
 
       // Sample bank elevation on both sides + centerline so river slopes along real terrain
+      // Procedural rivers stay at valley height where a mountain overlaps so approaching
+      // segments never ramp uphill onto the cliff edge.
       const p = pts[i];
-      const hL = this.getBaseTerrainHeight(
+      const sampleBankH = (sx: number, sz: number): number =>
+        !isManual && this.mountainLandforms.length > 0
+          ? this.getNonMountainBaseTerrainHeight(sx, sz)
+          : this.getBaseTerrainHeight(sx, sz);
+      const hL = sampleBankH(
         p.x - nx * halfWidth * 1.2,
         p.z - nz * halfWidth * 1.2
       );
-      const hR = this.getBaseTerrainHeight(
+      const hR = sampleBankH(
         p.x + nx * halfWidth * 1.2,
         p.z + nz * halfWidth * 1.2
       );
-      const hC = this.getBaseTerrainHeight(p.x, p.z);
+      const hC = sampleBankH(p.x, p.z);
       rawBanks[i] = Math.min(hL, hR, hC + 0.15);
     }
 
@@ -1738,13 +2332,14 @@ export class TerrainEvaluator {
 
   private buildAllRivers(): EvaluatedRiver[] {
     const rivers: EvaluatedRiver[] = [];
+    const layoutSeed = this.getLayoutSeed();
     const procCount = Math.max(0, Math.min(3, Math.round(this.state.riverCount)));
-    const rng = mulberry32(this.state.seed + 8819);
+    const rng = mulberry32(layoutSeed + 8819);
 
     // 1. Auto-generated procedural rivers flow in strictly separated parallel
     //    corridors anchored to fixed world coordinates around origin (0,0) so
     //    expanding terrain zones continues the exact same rivers without shifting.
-    const alongZ = this.state.seed % 2 === 0;
+    const alongZ = layoutSeed % 2 === 0;
     const alongMin = alongZ ? this.bounds.minZ : this.bounds.minX;
     const alongMax = alongZ ? this.bounds.maxZ : this.bounds.maxX;
 
@@ -1910,8 +2505,15 @@ export class TerrainEvaluator {
   }
 
   public isInRiver(x: number, z: number, extraMargin = 0): boolean {
+    const baseRem = this.getRiverRemovalFactor(x, z);
+    if (baseRem > 0.5) return false;
+    const mtnSuppress =
+      this.mountainLandforms.length > 0
+        ? this.getMountainSuppressionAt(x, z, 2.2)
+        : 0;
     for (let i = 0; i < this.evaluatedRivers.length; i++) {
       const r = this.evaluatedRivers[i];
+      if (!r.isManual && mtnSuppress > 0.5) continue;
       if (
         x < r.minX - extraMargin ||
         x > r.maxX + extraMargin ||
@@ -1930,20 +2532,32 @@ export class TerrainEvaluator {
 
   public getWaterShoreMask(x: number, z: number): number {
     let best = 0;
-    for (let i = 0; i < this.evaluatedRivers.length; i++) {
-      const r = this.evaluatedRivers[i];
-      const nearest = this.getNearestRiverPoint(r, x, z);
-      if (!nearest) continue;
-      const bankOuter = nearest.halfWidth * 1.85;
-      if (nearest.dist < bankOuter) {
-        const m =
-          (1.0 -
-            smoothstep(
-              (nearest.dist - nearest.halfWidth * 0.6) /
-                Math.max(0.4, bankOuter - nearest.halfWidth * 0.6)
-            )) *
-          nearest.endFade;
-        if (m > best) best = m;
+    const baseRiverRem = this.getRiverRemovalFactor(x, z);
+    if (baseRiverRem < 0.995) {
+      const mtnSuppress =
+        this.mountainLandforms.length > 0
+          ? this.getMountainSuppressionAt(x, z, 2.2)
+          : 0;
+      for (let i = 0; i < this.evaluatedRivers.length; i++) {
+        const r = this.evaluatedRivers[i];
+        const effRem = r.isManual
+          ? baseRiverRem
+          : Math.max(baseRiverRem, mtnSuppress);
+        if (effRem >= 0.995) continue;
+        const nearest = this.getNearestRiverPoint(r, x, z);
+        if (!nearest) continue;
+        const bankOuter = nearest.halfWidth * 1.85;
+        if (nearest.dist < bankOuter) {
+          const m =
+            (1.0 -
+              smoothstep(
+                (nearest.dist - nearest.halfWidth * 0.6) /
+                  Math.max(0.4, bankOuter - nearest.halfWidth * 0.6)
+              )) *
+            nearest.endFade *
+            (1 - effRem);
+          if (m > best) best = m;
+        }
       }
     }
 
@@ -1989,14 +2603,32 @@ export class TerrainEvaluator {
 
   private computeMudPuddleSites(): PuddleSite[] {
     const sites: PuddleSite[] = [];
+    const layoutSeed = this.getLayoutSeed();
     const halfZone = ZONE_SIZE * 0.5;
     const maxCraterR = Math.min(halfZone - 5.5, 16.0);
+
+    const resolveZoneDepthRange = (zone: ZoneConfig): [number, number] => {
+      const rawMin =
+        zone.puddleDepthMin ??
+        (zone.puddleDepth !== undefined
+          ? Math.max(0.05, zone.puddleDepth * 0.7)
+          : this.state.puddleDepthMin ?? this.state.puddleDepth);
+      const rawMax =
+        zone.puddleDepthMax ??
+        (zone.puddleDepth !== undefined
+          ? Math.min(12.0, zone.puddleDepth * 1.3)
+          : this.state.puddleDepthMax ?? this.state.puddleDepth);
+      const minD = Math.max(0.05, Math.min(12.0, Math.min(rawMin, rawMax)));
+      const maxD = Math.max(minD, Math.min(12.0, Math.max(rawMin, rawMax)));
+      return [minD, maxD];
+    };
 
     const pushValidatedSite = (
       rawX: number,
       rawZ: number,
       baseHalfSide: number,
       zone: ZoneConfig,
+      depthRoll: number,
       allowNearRiver = false,
       isCustom = false
     ): boolean => {
@@ -2011,6 +2643,7 @@ export class TerrainEvaluator {
       const cz = Math.max(zc.z - clampHalf, Math.min(zc.z + clampHalf, rawZ));
 
       if (!isCustom && this.isObjectRemoved("pond", cx, cz)) return false;
+      if (!isCustom && this.isOnMountain(cx, cz, craterR * 0.65)) return false;
       if (!allowNearRiver && this.isInRiver(cx, cz, craterR + 1.5)) return false;
       if (!allowNearRiver && this.isInDrawnWater(cx, cz, craterR + 1.5))
         return false;
@@ -2023,7 +2656,8 @@ export class TerrainEvaluator {
 
       const minRimH = this.getMinCraterRimHeight(cx, cz, craterR);
       const centerBaseH = this.getBaseTerrainHeight(cx, cz);
-      const depth = zone.puddleDepth ?? this.state.puddleDepth;
+      const [minD, maxD] = resolveZoneDepthRange(zone);
+      const depth = minD + Math.max(0, Math.min(1, depthRoll)) * (maxD - minD);
       const floorY = Math.min(minRimH, centerBaseH) - depth;
       const waterY = Math.min(
         minRimH - MUD_WATER_MARGIN,
@@ -2050,8 +2684,10 @@ export class TerrainEvaluator {
     this.state.customPuddles.forEach((cp, idx) => {
       const zone = this.getZoneAt(cp.x, cp.z);
       if (!zone) return;
-      const rSeed = mulberry32(this.state.seed + 700 + idx * 31)();
-      pushValidatedSite(cp.x, cp.z, 1.5 + rSeed * 0.75, zone, true, true);
+      const cpRng = mulberry32(layoutSeed + 700 + idx * 31);
+      const rSeed = cpRng();
+      const dRoll = cpRng();
+      pushValidatedSite(cp.x, cp.z, 1.5 + rSeed * 0.75, zone, dRoll, true, true);
     });
 
     if (this.state.puddleMode !== "custom") {
@@ -2062,7 +2698,7 @@ export class TerrainEvaluator {
         const biome = BIOME_PRESETS[zone.biome];
         const zc = getZoneCenter(zone.gx, zone.gz);
         const rng = mulberry32(
-          hashZoneSeed(this.state.seed, zone.gx, zone.gz, 511)
+          hashZoneSeed(layoutSeed, zone.gx, zone.gz, 511)
         );
         const baseTarget = zoneCoverage * 5.2 * biome.puddleMult;
         const targetCount = Math.max(
@@ -2086,7 +2722,8 @@ export class TerrainEvaluator {
             cz = zc.z + (rng() - 0.5) * (ZONE_SIZE - 14);
           }
           const baseHalf = 1.3 + rng() * 0.9;
-          if (pushValidatedSite(cx, cz, baseHalf, zone, false)) {
+          const depthRoll = rng();
+          if (pushValidatedSite(cx, cz, baseHalf, zone, depthRoll, false)) {
             placedHere++;
           }
         }
@@ -2103,8 +2740,9 @@ export class TerrainEvaluator {
   } {
     const defs: PathDefinition[] = [];
     const zoneLocalPaths: EvaluatedZonePath[] = [];
+    const layoutSeed = this.getLayoutSeed();
     const count = Math.max(0, Math.min(5, Math.round(this.state.pathCount)));
-    const rng = mulberry32(this.state.seed + 271);
+    const rng = mulberry32(layoutSeed + 271);
     const sideSign = rng() < 0.5 ? -1 : 1;
 
     for (let i = 0; i < count; i++) {
@@ -2378,7 +3016,7 @@ export class TerrainEvaluator {
 
       if (!hub) {
         const hRng = mulberry32(
-          hashZoneSeed(this.state.seed, zone.gx, zone.gz, 8333)
+          hashZoneSeed(layoutSeed, zone.gx, zone.gz, 8333)
         );
         const rawX = zc.x + (hRng() - 0.5) * 16.0;
         const rawZ = zc.z + (hRng() - 0.5) * 16.0;
@@ -2443,7 +3081,7 @@ export class TerrainEvaluator {
         const zcA = getZoneCenter(zoneA.gx, zoneA.gz);
         const edgeRng = mulberry32(
           hashZoneSeed(
-            this.state.seed,
+            layoutSeed,
             zoneA.gx,
             zoneA.gz,
             (isEast ? 8111 : 8221) + Math.round(portalBias * 97)
@@ -2568,7 +3206,7 @@ export class TerrainEvaluator {
       const zc = getZoneCenter(zone.gx, zone.gz);
       const hub = zoneHubs.get(zKey) ?? zc;
       const zRng = mulberry32(
-        hashZoneSeed(this.state.seed, zone.gx, zone.gz, 4391)
+        hashZoneSeed(layoutSeed, zone.gx, zone.gz, 4391)
       );
       const zonePuddles = this.puddleSites.filter(
         (ps) =>
@@ -2670,65 +3308,86 @@ export class TerrainEvaluator {
     let bestPathMask = 0;
     let minEdgeDist = Infinity;
 
-    // 1. Procedural fixed-deflection roads (respecting per-zone suppression)
-    for (let i = 0; i < this.pathDefs.length; i++) {
-      const def = this.pathDefs[i];
-      const t = def.axis === "z" ? z : x;
-      const across = def.axis === "z" ? x : z;
-      const c = this.evalPathCoord(def, t);
-      const dc =
-        this.evalPathCoord(def, t + 0.5) - this.evalPathCoord(def, t - 0.5);
-      const perpDist = Math.abs(across - c) / Math.hypot(1, dc);
-      const halfW = baseHalfW * def.widthMult;
-      const suppress =
-        def.suppressZones.length > 0
-          ? evalSuppressRects(x, z, def.suppressZones)
-          : 0;
-      const rawMask =
-        1.0 - smoothstep((perpDist - halfW * 0.65) / (halfW * 0.85 + 0.35));
-      const mask = rawMask * (1 - suppress);
-      if (mask > bestPathMask) bestPathMask = mask;
-      if (suppress < 0.65) {
-        const edgeDist = perpDist - halfW;
-        if (edgeDist < minEdgeDist) minEdgeDist = edgeDist;
+    const mtnSuppress =
+      this.mountainLandforms.length > 0
+        ? this.getMountainSuppressionAt(x, z, 0.8)
+        : 0;
+    const procPathKeep = 1.0 - mtnSuppress;
+
+    // 1. Procedural fixed-deflection roads (respecting per-zone suppression & mountain avoidance)
+    if (procPathKeep > 0.005) {
+      for (let i = 0; i < this.pathDefs.length; i++) {
+        const def = this.pathDefs[i];
+        const t = def.axis === "z" ? z : x;
+        const across = def.axis === "z" ? x : z;
+        const c = this.evalPathCoord(def, t);
+        const dc =
+          this.evalPathCoord(def, t + 0.5) - this.evalPathCoord(def, t - 0.5);
+        const perpDist = Math.abs(across - c) / Math.hypot(1, dc);
+        const halfW = baseHalfW * def.widthMult;
+        const suppress =
+          def.suppressZones.length > 0
+            ? evalSuppressRects(x, z, def.suppressZones)
+            : 0;
+        const rawMask =
+          1.0 - smoothstep((perpDist - halfW * 0.65) / (halfW * 0.85 + 0.35));
+        const mask = rawMask * (1 - suppress) * procPathKeep;
+        if (mask > bestPathMask) bestPathMask = mask;
+        if (suppress < 0.65 && procPathKeep > 0.35) {
+          const edgeDist = perpDist - halfW;
+          if (edgeDist < minEdgeDist) minEdgeDist = edgeDist;
+        }
+      }
+
+      // 2. Per-zone local & linked inter-zone trails
+      for (let i = 0; i < this.zonePaths.length; i++) {
+        const zp = this.zonePaths[i];
+        if (x < zp.minX || x > zp.maxX || z < zp.minZ || z > zp.maxZ) continue;
+        const fade =
+          zp.feather > 0
+            ? evalZoneFeatherMask(x, z, zp.cx, zp.cz, zp.half, zp.feather)
+            : 1.0;
+        if (fade <= 0.005) continue;
+        let bestSq = Infinity;
+        const pts = zp.points;
+        for (let j = 0; j < pts.length - 1; j++) {
+          const { distSq } = distToSegmentSq(
+            x,
+            z,
+            pts[j].x,
+            pts[j].z,
+            pts[j + 1].x,
+            pts[j + 1].z
+          );
+          if (distSq < bestSq) bestSq = distSq;
+        }
+        const d = Math.sqrt(bestSq);
+        const mask =
+          (1.0 -
+            smoothstep(
+              (d - zp.halfWidth * 0.65) / (zp.halfWidth * 0.85 + 0.35)
+            )) *
+          fade *
+          procPathKeep;
+        if (mask > bestPathMask) bestPathMask = mask;
+        if (fade > 0.25 && procPathKeep > 0.35) {
+          const edgeDist = d - zp.halfWidth;
+          if (edgeDist < minEdgeDist) minEdgeDist = edgeDist;
+        }
       }
     }
 
-    // 2. Per-zone local & linked inter-zone trails
-    for (let i = 0; i < this.zonePaths.length; i++) {
-      const zp = this.zonePaths[i];
-      if (x < zp.minX || x > zp.maxX || z < zp.minZ || z > zp.maxZ) continue;
-      const fade =
-        zp.feather > 0
-          ? evalZoneFeatherMask(x, z, zp.cx, zp.cz, zp.half, zp.feather)
-          : 1.0;
-      if (fade <= 0.005) continue;
-      let bestSq = Infinity;
-      const pts = zp.points;
-      for (let j = 0; j < pts.length - 1; j++) {
-        const { distSq } = distToSegmentSq(
-          x,
-          z,
-          pts[j].x,
-          pts[j].z,
-          pts[j + 1].x,
-          pts[j + 1].z
-        );
-        if (distSq < bestSq) bestSq = distSq;
-      }
-      const d = Math.sqrt(bestSq);
-      const mask =
-        (1.0 -
-          smoothstep((d - zp.halfWidth * 0.65) / (zp.halfWidth * 0.85 + 0.35))) *
-        fade;
-      if (mask > bestPathMask) bestPathMask = mask;
-      if (fade > 0.25) {
-        const edgeDist = d - zp.halfWidth;
-        if (edgeDist < minEdgeDist) minEdgeDist = edgeDist;
+    // 3. Multi-level terraced mountain paths (when toggled on)
+    if (this.state.mountainPathsEnabled && this.mountainClusters.length > 0) {
+      const mtnPathMask = this.getMountainPathMaskAt(x, z);
+      if (mtnPathMask > bestPathMask) bestPathMask = mtnPathMask;
+      if (mtnPathMask > 0.25) {
+        const approxEdge = (1.0 - mtnPathMask) * baseHalfW - baseHalfW * 0.5;
+        if (approxEdge < minEdgeDist) minEdgeDist = approxEdge;
       }
     }
 
-    // 3. Manual hand-drawn paths
+    // 4. Manual hand-drawn paths
     for (let i = 0; i < this.manualPaths.length; i++) {
       const mp = this.manualPaths[i];
       if (x < mp.minX || x > mp.maxX || z < mp.minZ || z > mp.maxZ) continue;
@@ -2754,11 +3413,18 @@ export class TerrainEvaluator {
       if (edgeDist < minEdgeDist) minEdgeDist = edgeDist;
     }
 
+    const pathRem = this.getPathRemovalFactor(x, z);
+    if (pathRem > 0.001) {
+      bestPathMask *= 1 - pathRem;
+    }
+
     const hasAnyPath =
       this.pathDefs.length > 0 ||
       this.zonePaths.length > 0 ||
-      this.manualPaths.length > 0;
-    const distPath = hasAnyPath ? Math.max(0, minEdgeDist + baseHalfW) : 999;
+      this.manualPaths.length > 0 ||
+      (this.state.mountainPathsEnabled && this.mountainClusters.length > 0);
+    const distPath =
+      hasAnyPath && pathRem < 0.55 ? Math.max(0, minEdgeDist + baseHalfW) : 999;
     const clearingMask =
       1.0 - smoothstep((Math.hypot(x, z) - 6.5) / 13.0);
     return { pathMask: bestPathMask, clearingMask, distPath };
@@ -2772,18 +3438,31 @@ export class TerrainEvaluator {
       h -= pathMask * 0.14;
     }
 
-    // Contoured 3D river troughs (procedural + manual)
-    for (let i = 0; i < this.evaluatedRivers.length; i++) {
-      const r = this.evaluatedRivers[i];
-      const nearest = this.getNearestRiverPoint(r, x, z);
-      if (!nearest) continue;
-      const bankOuter = nearest.halfWidth * 1.85;
-      if (nearest.dist < bankOuter) {
-        const uAcross = nearest.dist / bankOuter;
-        const channelMask =
-          Math.pow(1.0 - smoothstep(uAcross), 1.3) * nearest.endFade;
-        const targetBed = nearest.bedY + uAcross * uAcross * 0.42;
-        h = h * (1.0 - channelMask) + Math.min(h, targetBed) * channelMask;
+    // Contoured 3D river troughs (procedural + manual), respecting remover masks & mountains
+    const baseRiverRem = this.getRiverRemovalFactor(x, z);
+    if (baseRiverRem < 0.995) {
+      const mtnSuppress =
+        this.mountainLandforms.length > 0
+          ? this.getMountainSuppressionAt(x, z, 2.2)
+          : 0;
+      for (let i = 0; i < this.evaluatedRivers.length; i++) {
+        const r = this.evaluatedRivers[i];
+        const effRem = r.isManual
+          ? baseRiverRem
+          : Math.max(baseRiverRem, mtnSuppress);
+        if (effRem >= 0.995) continue;
+        const nearest = this.getNearestRiverPoint(r, x, z);
+        if (!nearest) continue;
+        const bankOuter = nearest.halfWidth * 1.85;
+        if (nearest.dist < bankOuter) {
+          const uAcross = nearest.dist / bankOuter;
+          const channelMask =
+            Math.pow(1.0 - smoothstep(uAcross), 1.3) *
+            nearest.endFade *
+            (1 - effRem);
+          const targetBed = nearest.bedY + uAcross * uAcross * 0.42;
+          h = h * (1.0 - channelMask) + Math.min(h, targetBed) * channelMask;
+        }
       }
     }
 

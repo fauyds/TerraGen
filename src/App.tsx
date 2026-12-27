@@ -5,12 +5,14 @@ import {
   Compass,
   Focus,
   Globe,
+  Lock,
   Moon,
   RefreshCw,
   RotateCcw,
   Sparkles,
   Sun,
   Trees,
+  Unlock,
 } from "lucide-react";
 import { ControlDock, DockTab } from "./components/ControlDock";
 import {
@@ -49,10 +51,14 @@ import {
   DockPosition,
   ExportTextureQualitySettings,
   GridPresetId,
+  LandformFeature,
   ManualStoneItem,
   ManualTreeItem,
   ObjectBrushAction,
   ObjectBrushTarget,
+  PendingRemoverStroke,
+  RemovedObjectMask,
+  RemoverTarget,
   SavedProject,
   SavedUIState,
   SculptOp,
@@ -64,6 +70,206 @@ import {
   ZoneGridCoord,
   ZoneKey,
 } from "./types/world";
+
+function isPointInBrushCircles(
+  x: number,
+  z: number,
+  circles: BrushCircle[],
+  extra = 0
+): boolean {
+  for (let i = 0; i < circles.length; i++) {
+    const c = circles[i];
+    const r = c.radius + extra;
+    const dx = x - c.x;
+    const dz = z - c.z;
+    if (dx * dx + dz * dz <= r * r) return true;
+  }
+  return false;
+}
+
+function splitPolylineOutsideCircles(
+  points: BrushPoint[],
+  circles: BrushCircle[],
+  extra = 0
+): BrushPoint[][] {
+  const segments: BrushPoint[][] = [];
+  let current: BrushPoint[] = [];
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    if (isPointInBrushCircles(p.x, p.z, circles, extra)) {
+      if (current.length >= 2) {
+        segments.push(current);
+      }
+      current = [];
+    } else {
+      current.push(p);
+    }
+  }
+  if (current.length >= 2) {
+    segments.push(current);
+  }
+  return segments;
+}
+
+function applyRemoverStrokesToState(
+  base: WorldState,
+  strokes: PendingRemoverStroke[]
+): WorldState {
+  if (!strokes || strokes.length === 0) return base;
+
+  let manualTrees = base.manualTrees;
+  let manualStones = base.manualStones;
+  let customPuddles = base.customPuddles;
+  let manualPaths = base.manualPaths;
+  let manualRivers = base.manualRivers;
+  let drawnWaters = base.drawnWaters;
+  let landformFeatures = base.landformFeatures;
+  let drawnBiomeRegions = base.drawnBiomeRegions;
+  let sculptStrokes = base.sculptStrokes;
+  const addedMasks: RemovedObjectMask[] = [];
+
+  for (let sIdx = 0; sIdx < strokes.length; sIdx++) {
+    const { target, circles } = strokes[sIdx];
+    if (!circles || circles.length === 0) continue;
+
+    const rmAll = target === "all";
+    const rmTrees = rmAll || target === "tree";
+    const rmStones = rmAll || target === "stone";
+    const rmPonds = rmAll || target === "pond";
+    const rmPaths = rmAll || target === "path";
+    const rmRivers = rmAll || target === "river";
+    const rmWaters = rmAll || target === "water";
+    const rmLandforms = rmAll || target === "landform";
+    const rmBiomes = rmAll || target === "biome";
+    const rmSculpts = rmAll || target === "sculpt";
+
+    if (rmTrees) {
+      manualTrees = manualTrees.filter(
+        (t) => !isPointInBrushCircles(t.x, t.z, circles)
+      );
+    }
+    if (rmStones) {
+      manualStones = manualStones.filter(
+        (s) => !isPointInBrushCircles(s.x, s.z, circles)
+      );
+    }
+    if (rmPonds) {
+      customPuddles = customPuddles.filter(
+        (p) => !isPointInBrushCircles(p.x, p.z, circles, 1.5)
+      );
+    }
+    if (rmPaths) {
+      const nextPaths: WorldState["manualPaths"] = [];
+      for (let i = 0; i < manualPaths.length; i++) {
+        const mp = manualPaths[i];
+        const parts = splitPolylineOutsideCircles(
+          mp.points,
+          circles,
+          mp.width * 0.35
+        );
+        parts.forEach((pts, pIdx) => {
+          nextPaths.push({
+            ...mp,
+            id: parts.length === 1 ? mp.id : `${mp.id}_s${pIdx}`,
+            points: pts,
+          });
+        });
+      }
+      manualPaths = nextPaths;
+    }
+    if (rmRivers) {
+      const nextRivers: WorldState["manualRivers"] = [];
+      for (let i = 0; i < manualRivers.length; i++) {
+        const mr = manualRivers[i];
+        const parts = splitPolylineOutsideCircles(
+          mr.points,
+          circles,
+          mr.width * 0.35
+        );
+        parts.forEach((pts, pIdx) => {
+          nextRivers.push({
+            ...mr,
+            id: parts.length === 1 ? mr.id : `${mr.id}_s${pIdx}`,
+            points: pts,
+          });
+        });
+      }
+      manualRivers = nextRivers;
+    }
+    if (rmWaters) {
+      drawnWaters = drawnWaters
+        .map((w) => ({
+          ...w,
+          circles: w.circles.filter(
+            (wc) => !isPointInBrushCircles(wc.x, wc.z, circles, wc.radius * 0.45)
+          ),
+        }))
+        .filter((w) => w.circles.length > 0);
+    }
+    if (rmLandforms) {
+      landformFeatures = landformFeatures
+        .map((f) => ({
+          ...f,
+          circles: f.circles.filter(
+            (fc) => !isPointInBrushCircles(fc.x, fc.z, circles, fc.radius * 0.45)
+          ),
+        }))
+        .filter((f) => f.circles.length > 0);
+    }
+    if (rmBiomes) {
+      drawnBiomeRegions = drawnBiomeRegions
+        .map((r) => ({
+          ...r,
+          circles: r.circles.filter(
+            (rc) => !isPointInBrushCircles(rc.x, rc.z, circles, rc.radius * 0.4)
+          ),
+        }))
+        .filter((r) => r.circles.length > 0);
+    }
+    if (rmSculpts) {
+      sculptStrokes = sculptStrokes
+        .map((sc) => ({
+          ...sc,
+          circles: sc.circles.filter(
+            (scc) =>
+              !isPointInBrushCircles(scc.x, scc.z, circles, scc.radius * 0.4)
+          ),
+        }))
+        .filter((sc) => sc.circles.length > 0);
+    }
+
+    if (rmAll || rmTrees || rmStones || rmPonds || rmPaths || rmRivers) {
+      const ts = Date.now();
+      for (let cIdx = 0; cIdx < circles.length; cIdx++) {
+        const c = circles[cIdx];
+        addedMasks.push({
+          id: `rem_${ts}_${sIdx}_${cIdx}`,
+          target,
+          x: c.x,
+          z: c.z,
+          radius: c.radius,
+        });
+      }
+    }
+  }
+
+  return {
+    ...base,
+    manualTrees,
+    manualStones,
+    customPuddles,
+    manualPaths,
+    manualRivers,
+    drawnWaters,
+    landformFeatures,
+    drawnBiomeRegions,
+    sculptStrokes,
+    removedObjects:
+      addedMasks.length > 0
+        ? [...base.removedObjects, ...addedMasks]
+        : base.removedObjects,
+  };
+}
 
 interface EngineUpdateOpts {
   rebuildWorld?: boolean;
@@ -85,15 +291,24 @@ const IMMEDIATE_TOOL_KEYS = new Set<keyof WorldState>([
   "biomeBrushRadius",
   "pendingBiomeStrokes",
   "manualPathWidth",
+  "pendingManualPaths",
+  "pendingManualRivers",
   "surfaceBrushKind",
   "waterBrushRadius",
   "waterBrushDepth",
+  "waterBrushDepthMin",
+  "waterBrushDepthMax",
   "waterBrushColor",
+  "pendingDrawnWaters",
+  "pendingCustomPuddles",
   "objectBrushAction",
   "objectBrushTarget",
   "objectBrushRadius",
   "stoneBrushType",
   "treeBrushSpecies",
+  "removerTarget",
+  "removerBrushRadius",
+  "pendingRemoverStrokes",
   "landformKind",
   "landformBrushRadius",
   "landformHeight",
@@ -194,7 +409,14 @@ function SylvanWorldApp({
   const pendingKeysRef = useRef<Set<string>>(new Set());
   const pendingGridCameraResetRef = useRef<boolean>(false);
   const [pendingChangeCount, setPendingChangeCount] = useState(0);
-  const hasPendingChanges = pendingChangeCount > 0;
+  const pendingDrawCount =
+    worldState.pendingManualPaths.length +
+    worldState.pendingManualRivers.length +
+    worldState.pendingDrawnWaters.length +
+    worldState.pendingCustomPuddles.length +
+    worldState.pendingRemoverStrokes.length;
+  const totalPendingCount = pendingChangeCount + pendingDrawCount;
+  const hasPendingChanges = totalPendingCount > 0;
 
   const uiStateRef = useRef<SavedUIState>({
     themeMode: mode,
@@ -299,17 +521,49 @@ function SylvanWorldApp({
         window.clearTimeout(rebuildTimerRef.current);
         rebuildTimerRef.current = null;
       }
-      const next = worldStateRef.current;
+      let next = worldStateRef.current;
       const pending = pendingOptsRef.current;
       const shouldResetCamera = pendingGridCameraResetRef.current;
 
+      const hasPendingDrawItems =
+        next.pendingManualPaths.length > 0 ||
+        next.pendingManualRivers.length > 0 ||
+        next.pendingDrawnWaters.length > 0 ||
+        next.pendingCustomPuddles.length > 0 ||
+        next.pendingRemoverStrokes.length > 0;
+
+      if (hasPendingDrawItems) {
+        next = {
+          ...next,
+          manualPaths: [...next.manualPaths, ...next.pendingManualPaths],
+          pendingManualPaths: [],
+          manualRivers: [...next.manualRivers, ...next.pendingManualRivers],
+          pendingManualRivers: [],
+          drawnWaters: [...next.drawnWaters, ...next.pendingDrawnWaters],
+          pendingDrawnWaters: [],
+          customPuddles: [...next.customPuddles, ...next.pendingCustomPuddles],
+          pendingCustomPuddles: [],
+        };
+        if (next.pendingRemoverStrokes.length > 0) {
+          const strokesToApply = next.pendingRemoverStrokes;
+          next = {
+            ...applyRemoverStrokesToState(next, strokesToApply),
+            pendingRemoverStrokes: [],
+          };
+        }
+        worldStateRef.current = next;
+        setWorldState(next);
+      }
+
       const updateFlags: EngineUpdateOpts = {
-        rebuildWorld: Boolean(pending.rebuildWorld),
+        rebuildWorld: Boolean(pending.rebuildWorld || hasPendingDrawItems),
         rebuildTreeGeos: Boolean(pending.rebuildTreeGeos),
         updateLighting: Boolean(pending.updateLighting),
         updateGraphics: Boolean(pending.updateGraphics),
         updateSelectionOutline: true,
-        updatePendingBiomePreview: Boolean(pending.updatePendingBiomePreview),
+        updatePendingBiomePreview: Boolean(
+          pending.updatePendingBiomePreview || hasPendingDrawItems
+        ),
       };
 
       committedStateRef.current = next;
@@ -336,7 +590,15 @@ function SylvanWorldApp({
   );
 
   const handleDiscardChanges = useCallback(() => {
-    const committed = committedStateRef.current;
+    const committed: WorldState = {
+      ...committedStateRef.current,
+      pendingManualPaths: [],
+      pendingManualRivers: [],
+      pendingDrawnWaters: [],
+      pendingCustomPuddles: [],
+      pendingRemoverStrokes: [],
+    };
+    committedStateRef.current = committed;
     pendingOptsRef.current = {};
     pendingKeysRef.current.clear();
     pendingGridCameraResetRef.current = false;
@@ -433,15 +695,18 @@ function SylvanWorldApp({
       },
       onPlaceCustomPuddle: (x, z) => {
         setWorldState((prev) => {
-          const nextCustomPuddles = [...prev.customPuddles, { x, z }];
+          const nextPending = [...prev.pendingCustomPuddles, { x, z }];
           const next: WorldState = {
             ...prev,
-            customPuddles: nextCustomPuddles,
+            pendingCustomPuddles: nextPending,
           };
-          commitCanvasMutation(engine, {
-            customPuddles: [...committedStateRef.current.customPuddles, { x, z }],
-          });
-          showToast(`Placed pool #${next.customPuddles.length}`);
+          syncCommittedToolPatch(
+            { pendingCustomPuddles: nextPending },
+            { updatePendingBiomePreview: true }
+          );
+          showToast(
+            `Staged pool #${nextPending.length} — click Apply to build`
+          );
           return next;
         });
       },
@@ -461,63 +726,80 @@ function SylvanWorldApp({
       },
       onCommitManualPath: (points: BrushPoint[]) => {
         setWorldState((prev) => {
-          const id = `mpath_${Date.now()}_${prev.manualPaths.length}`;
+          const id = `mpath_${Date.now()}_${prev.manualPaths.length + prev.pendingManualPaths.length}`;
           const item = { id, points, width: prev.manualPathWidth };
+          const nextPending = [...prev.pendingManualPaths, item];
           const next: WorldState = {
             ...prev,
-            manualPaths: [...prev.manualPaths, item],
+            pendingManualPaths: nextPending,
           };
-          commitCanvasMutation(engine, {
-            manualPaths: [...committedStateRef.current.manualPaths, item],
-          });
-          showToast(`Added manual path #${next.manualPaths.length}`);
+          syncCommittedToolPatch(
+            { pendingManualPaths: nextPending },
+            { updatePendingBiomePreview: true }
+          );
+          showToast(
+            `Sketched path #${nextPending.length} — click Apply to carve`
+          );
           return next;
         });
       },
       onCommitManualRiver: (points: BrushPoint[]) => {
         setWorldState((prev) => {
-          const id = `mriver_${Date.now()}_${prev.manualRivers.length}`;
+          const id = `mriver_${Date.now()}_${prev.manualRivers.length + prev.pendingManualRivers.length}`;
           const item = {
             id,
             points,
             width: prev.riverWidth,
             depth: prev.riverDepth,
           };
+          const nextPending = [...prev.pendingManualRivers, item];
           const next: WorldState = {
             ...prev,
-            manualRivers: [...prev.manualRivers, item],
+            pendingManualRivers: nextPending,
           };
-          commitCanvasMutation(engine, {
-            manualRivers: [...committedStateRef.current.manualRivers, item],
-          });
-          showToast(`Carved contoured river #${next.manualRivers.length}`);
+          syncCommittedToolPatch(
+            { pendingManualRivers: nextPending },
+            { updatePendingBiomePreview: true }
+          );
+          showToast(
+            `Sketched river #${nextPending.length} — click Apply to carve`
+          );
           return next;
         });
       },
       onCommitDrawnWater: (circles: BrushCircle[]) => {
         setWorldState((prev) => {
-          const id = `dwater_${Date.now()}_${prev.drawnWaters.length}`;
+          const id = `dwater_${Date.now()}_${prev.drawnWaters.length + prev.pendingDrawnWaters.length}`;
+          const minD = Math.min(prev.waterBrushDepthMin, prev.waterBrushDepthMax);
+          const maxD = Math.max(prev.waterBrushDepthMin, prev.waterBrushDepthMax);
+          const sampledDepth = Number(
+            (minD + Math.random() * (maxD - minD)).toFixed(2)
+          );
           const item = {
             id,
             kind: prev.surfaceBrushKind,
             circles,
             color: prev.waterBrushColor,
-            depth: prev.waterBrushDepth,
+            depth: sampledDepth,
           };
+          const nextPending = [...prev.pendingDrawnWaters, item];
           const next: WorldState = {
             ...prev,
-            drawnWaters: [...prev.drawnWaters, item],
+            pendingDrawnWaters: nextPending,
           };
-          commitCanvasMutation(engine, {
-            drawnWaters: [...committedStateRef.current.drawnWaters, item],
-          });
+          syncCommittedToolPatch(
+            { pendingDrawnWaters: nextPending },
+            { updatePendingBiomePreview: true }
+          );
           const label =
             prev.surfaceBrushKind === "ice"
-              ? "cracked ice sheet"
+              ? "ice sheet"
               : prev.surfaceBrushKind === "mud"
-              ? "wet mud basin"
-              : "custom lake";
-          showToast(`Painted ${label} #${next.drawnWaters.length}`);
+              ? "mud basin"
+              : "pool";
+          showToast(
+            `Sketched ${label} #${nextPending.length} — click Apply to build`
+          );
           return next;
         });
       },
@@ -597,17 +879,25 @@ function SylvanWorldApp({
                 prev.customPuddles.some(
                   (p) => Math.hypot(p.x - c.x, p.z - c.z) < 4.5
                 ) ||
+                prev.pendingCustomPuddles.some(
+                  (p) => Math.hypot(p.x - c.x, p.z - c.z) < 4.5
+                ) ||
                 addedPonds.some((p) => Math.hypot(p.x - c.x, p.z - c.z) < 4.5);
               if (!tooClose) addedPonds.push({ x: c.x, z: c.z });
             });
+            if (addedPonds.length === 0) return prev;
+            const nextPending = [...prev.pendingCustomPuddles, ...addedPonds];
             const next: WorldState = {
               ...prev,
-              customPuddles: [...prev.customPuddles, ...addedPonds],
+              pendingCustomPuddles: nextPending,
             };
-            commitCanvasMutation(engine, {
-              customPuddles: [...committedStateRef.current.customPuddles, ...addedPonds],
-            });
-            showToast(`Added ${addedPonds.length} pond${addedPonds.length === 1 ? "" : "s"}`);
+            syncCommittedToolPatch(
+              { pendingCustomPuddles: nextPending },
+              { updatePendingBiomePreview: true }
+            );
+            showToast(
+              `Staged ${addedPonds.length} pond${addedPonds.length === 1 ? "" : "s"} — click Apply`
+            );
             return next;
           }
 
@@ -736,6 +1026,28 @@ function SylvanWorldApp({
               : "mountain";
           showToast(
             `Generated ${label}${circles.length > 1 ? " range" : ""}`
+          );
+          return next;
+        });
+      },
+      onAppendRemoverStroke: (target: RemoverTarget, circles: BrushCircle[]) => {
+        setWorldState((prev) => {
+          const stroke: PendingRemoverStroke = {
+            id: `prem_${Date.now()}_${prev.pendingRemoverStrokes.length}`,
+            target,
+            circles,
+          };
+          const nextPending = [...prev.pendingRemoverStrokes, stroke];
+          const next: WorldState = {
+            ...prev,
+            pendingRemoverStrokes: nextPending,
+          };
+          syncCommittedToolPatch(
+            { pendingRemoverStrokes: nextPending },
+            { updatePendingBiomePreview: true }
+          );
+          showToast(
+            `Marked ${target === "all" ? "all elements" : target} for removal — click Apply`
           );
           return next;
         });
@@ -896,50 +1208,414 @@ function SylvanWorldApp({
     });
   }, [stagePendingChange]);
 
+  const handleApplyPendingPaths = useCallback(() => {
+    setWorldState((prev) => {
+      if (prev.pendingManualPaths.length === 0) return prev;
+      const added = prev.pendingManualPaths;
+      const next: WorldState = {
+        ...prev,
+        manualPaths: [...prev.manualPaths, ...added],
+        pendingManualPaths: [],
+      };
+      if (engineRef.current) {
+        commitCanvasMutation(
+          engineRef.current,
+          {
+            manualPaths: [...committedStateRef.current.manualPaths, ...added],
+            pendingManualPaths: [],
+          },
+          { rebuildWorld: true, updatePendingBiomePreview: true }
+        );
+      }
+      showToast(
+        `Applied ${added.length} drawn ${added.length === 1 ? "path" : "paths"}`
+      );
+      return next;
+    });
+  }, [commitCanvasMutation, showToast]);
+
+  const handleClearPendingPaths = useCallback(() => {
+    setWorldState((prev) => {
+      if (prev.pendingManualPaths.length === 0) return prev;
+      const next = { ...prev, pendingManualPaths: [] };
+      syncCommittedToolPatch(
+        { pendingManualPaths: [] },
+        { updatePendingBiomePreview: true }
+      );
+      return next;
+    });
+  }, [syncCommittedToolPatch]);
+
   const handleUndoManualPath = useCallback(() => {
-    if (worldStateRef.current.manualPaths.length === 0) return;
+    const cur = worldStateRef.current;
+    if (cur.pendingManualPaths.length > 0) {
+      setWorldState((prev) => {
+        const nextPending = prev.pendingManualPaths.slice(0, -1);
+        syncCommittedToolPatch(
+          { pendingManualPaths: nextPending },
+          { updatePendingBiomePreview: true }
+        );
+        return { ...prev, pendingManualPaths: nextPending };
+      });
+      return;
+    }
+    if (cur.manualPaths.length === 0) return;
     setWorldState((prev) => ({
       ...prev,
       manualPaths: prev.manualPaths.slice(0, -1),
     }));
     stagePendingChange(["manualPaths"], { rebuildWorld: true });
-  }, [stagePendingChange]);
+  }, [stagePendingChange, syncCommittedToolPatch]);
 
   const handleClearManualPaths = useCallback(() => {
-    if (worldStateRef.current.manualPaths.length === 0) return;
-    setWorldState((prev) => ({ ...prev, manualPaths: [] }));
-    stagePendingChange(["manualPaths"], { rebuildWorld: true });
-  }, [stagePendingChange]);
+    const cur = worldStateRef.current;
+    if (cur.manualPaths.length === 0 && cur.pendingManualPaths.length === 0) {
+      return;
+    }
+    const hadApplied = cur.manualPaths.length > 0;
+    setWorldState((prev) => ({
+      ...prev,
+      manualPaths: [],
+      pendingManualPaths: [],
+    }));
+    if (hadApplied) {
+      stagePendingChange(["manualPaths"], {
+        rebuildWorld: true,
+        updatePendingBiomePreview: true,
+      });
+    } else {
+      syncCommittedToolPatch(
+        { pendingManualPaths: [] },
+        { updatePendingBiomePreview: true }
+      );
+    }
+  }, [stagePendingChange, syncCommittedToolPatch]);
+
+  const handleApplyPendingRivers = useCallback(() => {
+    setWorldState((prev) => {
+      if (prev.pendingManualRivers.length === 0) return prev;
+      const added = prev.pendingManualRivers;
+      const next: WorldState = {
+        ...prev,
+        manualRivers: [...prev.manualRivers, ...added],
+        pendingManualRivers: [],
+      };
+      if (engineRef.current) {
+        commitCanvasMutation(
+          engineRef.current,
+          {
+            manualRivers: [...committedStateRef.current.manualRivers, ...added],
+            pendingManualRivers: [],
+          },
+          { rebuildWorld: true, updatePendingBiomePreview: true }
+        );
+      }
+      showToast(
+        `Carved ${added.length} drawn ${added.length === 1 ? "river" : "rivers"}`
+      );
+      return next;
+    });
+  }, [commitCanvasMutation, showToast]);
+
+  const handleClearPendingRivers = useCallback(() => {
+    setWorldState((prev) => {
+      if (prev.pendingManualRivers.length === 0) return prev;
+      const next = { ...prev, pendingManualRivers: [] };
+      syncCommittedToolPatch(
+        { pendingManualRivers: [] },
+        { updatePendingBiomePreview: true }
+      );
+      return next;
+    });
+  }, [syncCommittedToolPatch]);
 
   const handleUndoManualRiver = useCallback(() => {
-    if (worldStateRef.current.manualRivers.length === 0) return;
+    const cur = worldStateRef.current;
+    if (cur.pendingManualRivers.length > 0) {
+      setWorldState((prev) => {
+        const nextPending = prev.pendingManualRivers.slice(0, -1);
+        syncCommittedToolPatch(
+          { pendingManualRivers: nextPending },
+          { updatePendingBiomePreview: true }
+        );
+        return { ...prev, pendingManualRivers: nextPending };
+      });
+      return;
+    }
+    if (cur.manualRivers.length === 0) return;
     setWorldState((prev) => ({
       ...prev,
       manualRivers: prev.manualRivers.slice(0, -1),
     }));
     stagePendingChange(["manualRivers"], { rebuildWorld: true });
-  }, [stagePendingChange]);
+  }, [stagePendingChange, syncCommittedToolPatch]);
 
   const handleClearManualRivers = useCallback(() => {
-    if (worldStateRef.current.manualRivers.length === 0) return;
-    setWorldState((prev) => ({ ...prev, manualRivers: [] }));
-    stagePendingChange(["manualRivers"], { rebuildWorld: true });
-  }, [stagePendingChange]);
+    const cur = worldStateRef.current;
+    if (cur.manualRivers.length === 0 && cur.pendingManualRivers.length === 0) {
+      return;
+    }
+    const hadApplied = cur.manualRivers.length > 0;
+    setWorldState((prev) => ({
+      ...prev,
+      manualRivers: [],
+      pendingManualRivers: [],
+    }));
+    if (hadApplied) {
+      stagePendingChange(["manualRivers"], {
+        rebuildWorld: true,
+        updatePendingBiomePreview: true,
+      });
+    } else {
+      syncCommittedToolPatch(
+        { pendingManualRivers: [] },
+        { updatePendingBiomePreview: true }
+      );
+    }
+  }, [stagePendingChange, syncCommittedToolPatch]);
+
+  const handleApplyPendingWaters = useCallback(() => {
+    setWorldState((prev) => {
+      if (prev.pendingDrawnWaters.length === 0) return prev;
+      const added = prev.pendingDrawnWaters;
+      const next: WorldState = {
+        ...prev,
+        drawnWaters: [...prev.drawnWaters, ...added],
+        pendingDrawnWaters: [],
+      };
+      if (engineRef.current) {
+        commitCanvasMutation(
+          engineRef.current,
+          {
+            drawnWaters: [...committedStateRef.current.drawnWaters, ...added],
+            pendingDrawnWaters: [],
+          },
+          { rebuildWorld: true, updatePendingBiomePreview: true }
+        );
+      }
+      showToast(
+        `Applied ${added.length} painted ${
+          added.length === 1 ? "surface" : "surfaces"
+        }`
+      );
+      return next;
+    });
+  }, [commitCanvasMutation, showToast]);
+
+  const handleClearPendingWaters = useCallback(() => {
+    setWorldState((prev) => {
+      if (prev.pendingDrawnWaters.length === 0) return prev;
+      const next = { ...prev, pendingDrawnWaters: [] };
+      syncCommittedToolPatch(
+        { pendingDrawnWaters: [] },
+        { updatePendingBiomePreview: true }
+      );
+      return next;
+    });
+  }, [syncCommittedToolPatch]);
 
   const handleUndoDrawnWater = useCallback(() => {
-    if (worldStateRef.current.drawnWaters.length === 0) return;
+    const cur = worldStateRef.current;
+    if (cur.pendingDrawnWaters.length > 0) {
+      setWorldState((prev) => {
+        const nextPending = prev.pendingDrawnWaters.slice(0, -1);
+        syncCommittedToolPatch(
+          { pendingDrawnWaters: nextPending },
+          { updatePendingBiomePreview: true }
+        );
+        return { ...prev, pendingDrawnWaters: nextPending };
+      });
+      return;
+    }
+    if (cur.drawnWaters.length === 0) return;
     setWorldState((prev) => ({
       ...prev,
       drawnWaters: prev.drawnWaters.slice(0, -1),
     }));
     stagePendingChange(["drawnWaters"], { rebuildWorld: true });
-  }, [stagePendingChange]);
+  }, [stagePendingChange, syncCommittedToolPatch]);
 
   const handleClearDrawnWaters = useCallback(() => {
-    if (worldStateRef.current.drawnWaters.length === 0) return;
-    setWorldState((prev) => ({ ...prev, drawnWaters: [] }));
-    stagePendingChange(["drawnWaters"], { rebuildWorld: true });
-  }, [stagePendingChange]);
+    const cur = worldStateRef.current;
+    if (cur.drawnWaters.length === 0 && cur.pendingDrawnWaters.length === 0) {
+      return;
+    }
+    const hadApplied = cur.drawnWaters.length > 0;
+    setWorldState((prev) => ({
+      ...prev,
+      drawnWaters: [],
+      pendingDrawnWaters: [],
+    }));
+    if (hadApplied) {
+      stagePendingChange(["drawnWaters"], {
+        rebuildWorld: true,
+        updatePendingBiomePreview: true,
+      });
+    } else {
+      syncCommittedToolPatch(
+        { pendingDrawnWaters: [] },
+        { updatePendingBiomePreview: true }
+      );
+    }
+  }, [stagePendingChange, syncCommittedToolPatch]);
+
+  const handleApplyPendingPuddles = useCallback(() => {
+    setWorldState((prev) => {
+      if (prev.pendingCustomPuddles.length === 0) return prev;
+      const added = prev.pendingCustomPuddles;
+      const next: WorldState = {
+        ...prev,
+        customPuddles: [...prev.customPuddles, ...added],
+        pendingCustomPuddles: [],
+      };
+      if (engineRef.current) {
+        commitCanvasMutation(
+          engineRef.current,
+          {
+            customPuddles: [
+              ...committedStateRef.current.customPuddles,
+              ...added,
+            ],
+            pendingCustomPuddles: [],
+          },
+          { rebuildWorld: true, updatePendingBiomePreview: true }
+        );
+      }
+      showToast(
+        `Applied ${added.length} custom ${added.length === 1 ? "pool" : "pools"}`
+      );
+      return next;
+    });
+  }, [commitCanvasMutation, showToast]);
+
+  const handleClearPendingPuddles = useCallback(() => {
+    setWorldState((prev) => {
+      if (prev.pendingCustomPuddles.length === 0) return prev;
+      const next = { ...prev, pendingCustomPuddles: [] };
+      syncCommittedToolPatch(
+        { pendingCustomPuddles: [] },
+        { updatePendingBiomePreview: true }
+      );
+      return next;
+    });
+  }, [syncCommittedToolPatch]);
+
+  const handleApplyPendingRemovals = useCallback(() => {
+    setWorldState((prev) => {
+      if (prev.pendingRemoverStrokes.length === 0) return prev;
+      const strokes = prev.pendingRemoverStrokes;
+      const next: WorldState = {
+        ...applyRemoverStrokesToState(prev, strokes),
+        pendingRemoverStrokes: [],
+      };
+      if (engineRef.current) {
+        const committedNext: WorldState = {
+          ...applyRemoverStrokesToState(committedStateRef.current, strokes),
+          pendingRemoverStrokes: [],
+        };
+        committedStateRef.current = committedNext;
+        engineRef.current.updateState(committedNext, {
+          rebuildWorld: true,
+          updatePendingBiomePreview: true,
+        });
+        scheduleAutosave(250);
+      }
+      showToast(
+        `Removed elements across ${strokes.length} ${
+          strokes.length === 1 ? "stroke" : "strokes"
+        }`
+      );
+      return next;
+    });
+  }, [scheduleAutosave, showToast]);
+
+  const handleUndoPendingRemoval = useCallback(() => {
+    setWorldState((prev) => {
+      if (prev.pendingRemoverStrokes.length === 0) return prev;
+      const nextPending = prev.pendingRemoverStrokes.slice(0, -1);
+      syncCommittedToolPatch(
+        { pendingRemoverStrokes: nextPending },
+        { updatePendingBiomePreview: true }
+      );
+      return { ...prev, pendingRemoverStrokes: nextPending };
+    });
+  }, [syncCommittedToolPatch]);
+
+  const handleClearPendingRemovals = useCallback(() => {
+    setWorldState((prev) => {
+      if (prev.pendingRemoverStrokes.length === 0) return prev;
+      syncCommittedToolPatch(
+        { pendingRemoverStrokes: [] },
+        { updatePendingBiomePreview: true }
+      );
+      return { ...prev, pendingRemoverStrokes: [] };
+    });
+  }, [syncCommittedToolPatch]);
+
+  const handleRestoreRemovedTarget = useCallback(
+    (target: RemoverTarget) => {
+      const cur = worldStateRef.current;
+      const hasMatches =
+        target === "all"
+          ? cur.removedObjects.length > 0
+          : cur.removedObjects.some(
+              (m) => m.target === target || m.target === "all"
+            );
+      if (!hasMatches) return;
+      setWorldState((prev) => ({
+        ...prev,
+        removedObjects:
+          target === "all"
+            ? []
+            : prev.removedObjects.filter((m) => m.target !== target),
+      }));
+      stagePendingChange([`restoreRemoved:${target}`], { rebuildWorld: true });
+      showToast(
+        target === "all"
+          ? "Staged restore of all erased generated elements"
+          : `Staged restore of erased ${target} masks`
+      );
+    },
+    [stagePendingChange, showToast]
+  );
+
+  const handleToggleKeepElementsInPlace = useCallback(() => {
+    const prev = worldStateRef.current;
+    const nextKeep = !prev.keepElementsInPlace;
+    if (nextKeep) {
+      const lockSeed = committedStateRef.current.seed;
+      setWorldState((curr) => ({
+        ...curr,
+        keepElementsInPlace: true,
+        lockedLayoutSeed: lockSeed,
+      }));
+      syncCommittedToolPatch({
+        keepElementsInPlace: true,
+        lockedLayoutSeed: lockSeed,
+      });
+      showToast(
+        "Keeping paths, rivers & pools in place when regenerating"
+      );
+    } else {
+      const hadDifferentSeed =
+        prev.lockedLayoutSeed !== null && prev.lockedLayoutSeed !== prev.seed;
+      setWorldState((curr) => ({
+        ...curr,
+        keepElementsInPlace: false,
+        lockedLayoutSeed: null,
+      }));
+      if (hadDifferentSeed) {
+        stagePendingChange(["keepElementsInPlace"], { rebuildWorld: true });
+        showToast("Unlocked layout — click Apply to re-seed paths & rivers");
+      } else {
+        syncCommittedToolPatch({
+          keepElementsInPlace: false,
+          lockedLayoutSeed: null,
+        });
+        showToast("Elements unlocked for regeneration");
+      }
+    }
+  }, [stagePendingChange, syncCommittedToolPatch, showToast]);
 
   const handleUndoObjectBrush = useCallback(() => {
     const cur = worldStateRef.current;
@@ -1040,10 +1716,33 @@ function SylvanWorldApp({
       });
       if (generated.length === 0) return;
 
-      setWorldState((prev) => ({
-        ...prev,
-        landformFeatures: [...prev.landformFeatures, ...generated],
-      }));
+      const halfZone = 32;
+      const isInTargetZones = (cx: number, cz: number): boolean =>
+        targetZones.some(
+          (z) =>
+            Math.abs(cx - z.gx * 64) <= halfZone &&
+            Math.abs(cz - z.gz * 64) <= halfZone
+        );
+
+      setWorldState((prev) => {
+        const kept = prev.landformFeatures
+          .map((lf) => {
+            if (lf.kind !== "mountain" || !lf.id.startsWith("gen_mtn_")) {
+              return lf;
+            }
+            const remainingCircles = lf.circles.filter(
+              (c) => !isInTargetZones(c.x, c.z)
+            );
+            return remainingCircles.length > 0
+              ? { ...lf, circles: remainingCircles }
+              : null;
+          })
+          .filter((lf): lf is LandformFeature => lf !== null);
+        return {
+          ...prev,
+          landformFeatures: [...kept, ...generated],
+        };
+      });
       stagePendingChange(["landformFeatures"], { rebuildWorld: true });
     },
     [stagePendingChange]
@@ -1063,9 +1762,21 @@ function SylvanWorldApp({
     stagePendingChange(["landformFeatures"], { rebuildWorld: true });
   }, [stagePendingChange]);
 
+  const hasStagedPendingWork = useCallback(() => {
+    const s = worldStateRef.current;
+    return (
+      pendingKeysRef.current.size > 0 ||
+      s.pendingManualPaths.length > 0 ||
+      s.pendingManualRivers.length > 0 ||
+      s.pendingDrawnWaters.length > 0 ||
+      s.pendingCustomPuddles.length > 0 ||
+      s.pendingRemoverStrokes.length > 0
+    );
+  }, []);
+
   const handleSaveProject = useCallback(
     (name: string) => {
-      if (pendingKeysRef.current.size > 0) {
+      if (hasStagedPendingWork()) {
         applyPendingChanges({ silent: true });
       }
       const cam = engineRef.current?.getCameraState(cameraPresetRef.current) ?? {
@@ -1085,7 +1796,7 @@ function SylvanWorldApp({
       flushAutosave();
       showToast(`Saved project "${updated[0]?.name}"`);
     },
-    [applyPendingChanges, flushAutosave, showToast]
+    [applyPendingChanges, flushAutosave, hasStagedPendingWork, showToast]
   );
 
   const handleLoadProject = useCallback(
@@ -1139,7 +1850,7 @@ function SylvanWorldApp({
 
   const handleExportProjectJson = useCallback(
     (name: string) => {
-      if (pendingKeysRef.current.size > 0) {
+      if (hasStagedPendingWork()) {
         applyPendingChanges({ silent: true });
       }
       const cam = engineRef.current?.getCameraState(cameraPresetRef.current) ?? {
@@ -1169,7 +1880,7 @@ function SylvanWorldApp({
         }
       })();
     },
-    [applyPendingChanges, showToast]
+    [applyPendingChanges, hasStagedPendingWork, showToast]
   );
 
   const handleImportProjectJson = useCallback(
@@ -1316,6 +2027,8 @@ function SylvanWorldApp({
           | "pathCount"
           | "mudCoverage"
           | "puddleDepth"
+          | "puddleDepthMin"
+          | "puddleDepthMax"
         >
       >
     ) => {
@@ -1429,14 +2142,21 @@ function SylvanWorldApp({
 
   const handleRegenerate = useCallback(() => {
     const nextSeed = Math.floor(1000 + Math.random() * 8999);
+    const keep = worldStateRef.current.keepElementsInPlace;
     setWorldState((prev) => ({
       ...prev,
       seed: nextSeed,
-      removedAutoPaths: [],
-      removedAutoRivers: [],
+      lockedLayoutSeed: keep
+        ? prev.lockedLayoutSeed ?? prev.seed
+        : null,
+      removedAutoPaths: keep ? prev.removedAutoPaths : [],
+      removedAutoRivers: keep ? prev.removedAutoRivers : [],
     }));
     stagePendingChange(["seed"], { rebuildWorld: true });
-  }, [stagePendingChange]);
+    if (keep) {
+      showToast("Staged new seed (paths, rivers & pools kept in place)");
+    }
+  }, [stagePendingChange, showToast]);
 
   const handleApplyMaterialStyle = useCallback(
     (target: TextureTargetId, presetId: StylePresetId, keywords: string) => {
@@ -1470,7 +2190,7 @@ function SylvanWorldApp({
 
   const handleExportGLB = useCallback(async () => {
     if (!engineRef.current) return;
-    if (pendingKeysRef.current.size > 0) {
+    if (hasStagedPendingWork()) {
       applyPendingChanges({ silent: true });
     }
     showToast(
@@ -1486,11 +2206,11 @@ function SylvanWorldApp({
         `GLB export failed: ${err instanceof Error ? err.message : "error"}`
       );
     }
-  }, [applyPendingChanges, exportQuality, showToast]);
+  }, [applyPendingChanges, exportQuality, hasStagedPendingWork, showToast]);
 
   const handleExportFBX = useCallback(async () => {
     if (!engineRef.current) return;
-    if (pendingKeysRef.current.size > 0) {
+    if (hasStagedPendingWork()) {
       applyPendingChanges({ silent: true });
     }
     showToast(
@@ -1510,11 +2230,11 @@ function SylvanWorldApp({
         `FBX export failed: ${err instanceof Error ? err.message : "error"}`
       );
     }
-  }, [applyPendingChanges, exportQuality, showToast]);
+  }, [applyPendingChanges, exportQuality, hasStagedPendingWork, showToast]);
 
   const handleExportMat = useCallback(async () => {
     if (!engineRef.current) return;
-    if (pendingKeysRef.current.size > 0) {
+    if (hasStagedPendingWork()) {
       applyPendingChanges({ silent: true });
     }
     showToast(
@@ -1534,11 +2254,11 @@ function SylvanWorldApp({
         `.MAT export failed: ${err instanceof Error ? err.message : "error"}`
       );
     }
-  }, [applyPendingChanges, exportQuality, showToast]);
+  }, [applyPendingChanges, exportQuality, hasStagedPendingWork, showToast]);
 
   const handleExportZip = useCallback(async () => {
     if (!engineRef.current) return;
-    if (pendingKeysRef.current.size > 0) {
+    if (hasStagedPendingWork()) {
       applyPendingChanges({ silent: true });
     }
     showToast(
@@ -1558,7 +2278,7 @@ function SylvanWorldApp({
         `ZIP export failed: ${err instanceof Error ? err.message : "error"}`
       );
     }
-  }, [applyPendingChanges, exportQuality, showToast]);
+  }, [applyPendingChanges, exportQuality, hasStagedPendingWork, showToast]);
 
   return (
     <div
@@ -1719,14 +2439,38 @@ function SylvanWorldApp({
                 {worldState.brushMode === "biome"
                   ? `Sketching ${BIOME_PRESETS[worldState.drawnBiomeTarget].shortName} Region`
                   : worldState.brushMode === "path"
-                  ? "Drawing Path"
+                  ? `Drawing Path${
+                      worldState.pendingManualPaths.length > 0
+                        ? ` (${worldState.pendingManualPaths.length} pending)`
+                        : ""
+                    }`
                   : worldState.brushMode === "river"
-                  ? "Drawing Contoured River"
+                  ? `Drawing Contoured River${
+                      worldState.pendingManualRivers.length > 0
+                        ? ` (${worldState.pendingManualRivers.length} pending)`
+                        : ""
+                    }`
+                  : worldState.brushMode === "remover"
+                  ? `Removing ${
+                      worldState.removerTarget === "all"
+                        ? "All Elements"
+                        : worldState.removerTarget
+                    }${
+                      worldState.pendingRemoverStrokes.length > 0
+                        ? ` (${worldState.pendingRemoverStrokes.length} pending)`
+                        : ""
+                    }`
                   : worldState.brushMode === "objects"
                   ? `${worldState.objectBrushAction === "remove" ? "Removing" : "Adding"} ${worldState.objectBrushTarget}`
                   : worldState.brushMode === "sculpt"
                   ? `Sculpting (${worldState.sculptOp})`
-                  : `Painting ${worldState.surfaceBrushKind}`}
+                  : worldState.brushMode === "landform"
+                  ? `Generating ${worldState.landformKind.replace("_", " ")}`
+                  : `Painting ${worldState.surfaceBrushKind}${
+                      worldState.pendingDrawnWaters.length > 0
+                        ? ` (${worldState.pendingDrawnWaters.length} pending)`
+                        : ""
+                    }`}
               </span>
               {worldState.brushMode === "biome" &&
                 worldState.pendingBiomeStrokes.length > 0 && (
@@ -1743,6 +2487,76 @@ function SylvanWorldApp({
                   >
                     <Sparkles className="w-3 h-3" />
                     <span>Transform</span>
+                  </button>
+                )}
+              {worldState.brushMode === "path" &&
+                worldState.pendingManualPaths.length > 0 && (
+                  <button
+                    type="button"
+                    title="Apply drawn paths"
+                    aria-label="Apply drawn paths"
+                    onClick={handleApplyPendingPaths}
+                    style={{
+                      backgroundColor: colors.buttonPrimary,
+                      color: colors.buttonPrimaryText,
+                    }}
+                    className="inline-flex items-center justify-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer hover:opacity-90"
+                  >
+                    <Check className="w-3 h-3" />
+                    <span>Apply ({worldState.pendingManualPaths.length})</span>
+                  </button>
+                )}
+              {worldState.brushMode === "river" &&
+                worldState.pendingManualRivers.length > 0 && (
+                  <button
+                    type="button"
+                    title="Apply drawn rivers"
+                    aria-label="Apply drawn rivers"
+                    onClick={handleApplyPendingRivers}
+                    style={{
+                      backgroundColor: colors.buttonPrimary,
+                      color: colors.buttonPrimaryText,
+                    }}
+                    className="inline-flex items-center justify-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer hover:opacity-90"
+                  >
+                    <Check className="w-3 h-3" />
+                    <span>Apply ({worldState.pendingManualRivers.length})</span>
+                  </button>
+                )}
+              {worldState.brushMode === "water" &&
+                worldState.pendingDrawnWaters.length > 0 && (
+                  <button
+                    type="button"
+                    title="Apply painted surfaces"
+                    aria-label="Apply painted surfaces"
+                    onClick={handleApplyPendingWaters}
+                    style={{
+                      backgroundColor: colors.buttonPrimary,
+                      color: colors.buttonPrimaryText,
+                    }}
+                    className="inline-flex items-center justify-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer hover:opacity-90"
+                  >
+                    <Check className="w-3 h-3" />
+                    <span>Apply ({worldState.pendingDrawnWaters.length})</span>
+                  </button>
+                )}
+              {worldState.brushMode === "remover" &&
+                worldState.pendingRemoverStrokes.length > 0 && (
+                  <button
+                    type="button"
+                    title="Apply removals"
+                    aria-label="Apply removals"
+                    onClick={handleApplyPendingRemovals}
+                    style={{
+                      backgroundColor: colors.buttonPrimary,
+                      color: colors.buttonPrimaryText,
+                    }}
+                    className="inline-flex items-center justify-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer hover:opacity-90"
+                  >
+                    <Check className="w-3 h-3" />
+                    <span>
+                      Apply ({worldState.pendingRemoverStrokes.length})
+                    </span>
                   </button>
                 )}
               <button
@@ -1771,9 +2585,28 @@ function SylvanWorldApp({
                   color: colors.textPrimary,
                   border: `1px solid ${colors.hairline}`,
                 }}
-                className="hidden md:block rounded-full px-3.5 py-1.5 text-[11px] font-medium shadow-md"
+                className="hidden md:flex items-center gap-2 rounded-full pl-3.5 pr-1.5 py-1 text-[11px] font-medium shadow-md"
               >
-                Click terrain to place a pool
+                <span>
+                  Click terrain to stage pools
+                  {worldState.pendingCustomPuddles.length > 0
+                    ? ` (${worldState.pendingCustomPuddles.length} pending)`
+                    : ""}
+                </span>
+                {worldState.pendingCustomPuddles.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleApplyPendingPuddles}
+                    style={{
+                      backgroundColor: colors.buttonPrimary,
+                      color: colors.buttonPrimaryText,
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer hover:opacity-90"
+                  >
+                    <Check className="w-3 h-3" />
+                    <span>Apply</span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -1806,10 +2639,41 @@ function SylvanWorldApp({
                 className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold shadow-lg whitespace-nowrap shrink-0 cursor-pointer transition-transform duration-150 active:scale-[0.98] hover:opacity-92"
               >
                 <Check className="w-3.5 h-3.5" />
-                <span className="tabular-nums">Apply ({pendingChangeCount})</span>
+                <span className="tabular-nums">Apply ({totalPendingCount})</span>
               </button>
             </div>
           )}
+
+          <button
+            type="button"
+            onClick={handleToggleKeepElementsInPlace}
+            title={
+              worldState.keepElementsInPlace
+                ? "Keep Elements ON: paths, rivers & pools stay in place when regenerating"
+                : "Keep Elements OFF: paths, rivers & pools move to new seed on regenerate"
+            }
+            aria-label="Toggle keep elements in place"
+            aria-pressed={worldState.keepElementsInPlace}
+            style={{
+              backgroundColor: worldState.keepElementsInPlace
+                ? colors.buttonPrimary
+                : colors.cardSurface,
+              color: worldState.keepElementsInPlace
+                ? colors.buttonPrimaryText
+                : colors.textPrimary,
+              border: `1px solid ${colors.hairline}`,
+            }}
+            className="inline-flex items-center justify-center gap-1.5 rounded-full min-w-[36px] min-h-[36px] sm:px-3 sm:py-2 text-xs font-semibold shadow-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors hover:opacity-90"
+          >
+            {worldState.keepElementsInPlace ? (
+              <Lock className="w-3.5 h-3.5" />
+            ) : (
+              <Unlock className="w-3.5 h-3.5" />
+            )}
+            <span className="hidden lg:inline">
+              {worldState.keepElementsInPlace ? "Keep Layout" : "Keep Layout"}
+            </span>
+          </button>
 
           <button
             type="button"
@@ -1889,9 +2753,10 @@ function SylvanWorldApp({
         matStyle={matStyle}
         matKeywords={matKeywords}
         hasPendingChanges={hasPendingChanges}
-        pendingChangeCount={pendingChangeCount}
+        pendingChangeCount={totalPendingCount}
         onApplyChanges={() => applyPendingChanges()}
         onDiscardChanges={handleDiscardChanges}
+        onToggleKeepElementsInPlace={handleToggleKeepElementsInPlace}
         onTabChange={handleTabChange}
         onDockPositionChange={setDockPosition}
         onToggleIconsOnly={() => setIconsOnly((v) => !v)}
@@ -1916,12 +2781,24 @@ function SylvanWorldApp({
         onTransformDrawnBiome={handleTransformDrawnBiome}
         onClearPendingBiome={handleClearPendingBiome}
         onResetDrawnBiomes={handleResetDrawnBiomes}
+        onApplyPendingPaths={handleApplyPendingPaths}
+        onClearPendingPaths={handleClearPendingPaths}
         onUndoManualPath={handleUndoManualPath}
         onClearManualPaths={handleClearManualPaths}
+        onApplyPendingRivers={handleApplyPendingRivers}
+        onClearPendingRivers={handleClearPendingRivers}
         onUndoManualRiver={handleUndoManualRiver}
         onClearManualRivers={handleClearManualRivers}
+        onApplyPendingWaters={handleApplyPendingWaters}
+        onClearPendingWaters={handleClearPendingWaters}
         onUndoDrawnWater={handleUndoDrawnWater}
         onClearDrawnWaters={handleClearDrawnWaters}
+        onApplyPendingPuddles={handleApplyPendingPuddles}
+        onClearPendingPuddles={handleClearPendingPuddles}
+        onApplyPendingRemovals={handleApplyPendingRemovals}
+        onUndoPendingRemoval={handleUndoPendingRemoval}
+        onClearPendingRemovals={handleClearPendingRemovals}
+        onRestoreRemovedTarget={handleRestoreRemovedTarget}
         onUndoObjectBrush={handleUndoObjectBrush}
         onResetObjectBrush={handleResetObjectBrush}
         onUndoLandform={handleUndoLandform}

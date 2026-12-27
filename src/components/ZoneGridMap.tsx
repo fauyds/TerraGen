@@ -133,7 +133,9 @@ export const ZoneGridMap: React.FC<ZoneGridMapProps> = ({
             active.groundDetail !== undefined ||
             active.pathCount !== undefined ||
             active.mudCoverage !== undefined ||
-            active.puddleDepth !== undefined;
+            active.puddleDepth !== undefined ||
+            active.puddleDepthMin !== undefined ||
+            active.puddleDepthMax !== undefined;
 
           return (
             <button

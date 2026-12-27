@@ -21,6 +21,7 @@ import {
   ObjectBrushAction,
   ObjectBrushTarget,
   PoolTextureKind,
+  RemoverTarget,
   SavedCameraState,
   SavedMaterialOverride,
   SculptOp,
@@ -193,6 +194,10 @@ export interface EngineCallbacks {
     circles: BrushCircle[]
   ) => void;
   onCommitLandform?: (circles: BrushCircle[]) => void;
+  onAppendRemoverStroke?: (
+    target: RemoverTarget,
+    circles: BrushCircle[]
+  ) => void;
 }
 
 const PARTICLE_COUNT = 260;
@@ -1226,7 +1231,16 @@ export class ForestSceneEngine {
 
     for (let i = 0; i < count; i++) {
       const s = samples[i];
-      const widthScale = river.isManual ? Math.max(0.32, s.endFade) : 1.0;
+      const effRem = this.evaluator.getRiverEffectiveRemovalFactor(
+        s.x,
+        s.z,
+        river.isManual
+      );
+      const mountainTaper = river.isManual
+        ? 1.0
+        : Math.max(0.18, 1.0 - effRem * 0.85);
+      const widthScale =
+        (river.isManual ? Math.max(0.32, s.endFade) : 1.0) * mountainTaper;
       const edgeW = s.halfWidth * 1.26 * widthScale;
 
       const lx = s.x - s.nx * edgeW;
@@ -1255,6 +1269,18 @@ export class ForestSceneEngine {
       uvs[viR * 2 + 1] = vCoord;
 
       if (i < count - 1) {
+        const sNext = samples[i + 1];
+        const mx = (s.x + sNext.x) * 0.5;
+        const mz = (s.z + sNext.z) * 0.5;
+        if (
+          this.evaluator.getRiverEffectiveRemovalFactor(
+            mx,
+            mz,
+            river.isManual
+          ) > 0.45
+        ) {
+          continue;
+        }
         const a = viL;
         const b = viR;
         const c = viL + 2;
@@ -1433,22 +1459,172 @@ export class ForestSceneEngine {
     return new THREE.Mesh(geo, mat);
   }
 
+  private buildTerrainConformingRibbonMesh(
+    pts: BrushPoint[],
+    halfW: number,
+    colorVal: string | number,
+    opacity = 0.62
+  ): THREE.Mesh | null {
+    if (!pts || pts.length < 2) return null;
+    const positions: number[] = [];
+    const indices: number[] = [];
+
+    for (let i = 0; i < pts.length; i++) {
+      const prev = pts[Math.max(0, i - 1)];
+      const next = pts[Math.min(pts.length - 1, i + 1)];
+      let tx = next.x - prev.x;
+      let tz = next.z - prev.z;
+      const len = Math.hypot(tx, tz) || 1;
+      tx /= len;
+      tz /= len;
+      const nx = -tz;
+      const nz = tx;
+
+      const lx = pts[i].x - nx * halfW;
+      const lz = pts[i].z - nz * halfW;
+      const rx = pts[i].x + nx * halfW;
+      const rz = pts[i].z + nz * halfW;
+      const ly = this.evaluator.getTerrainHeight(lx, lz) + 0.28;
+      const ry = this.evaluator.getTerrainHeight(rx, rz) + 0.28;
+      positions.push(lx, ly, lz, rx, ry, rz);
+
+      if (i < pts.length - 1) {
+        const a = i * 2;
+        const b = i * 2 + 1;
+        const c = a + 2;
+        const d = b + 2;
+        indices.push(a, c, b, b, c, d);
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute(
+      "position",
+      new THREE.Float32BufferAttribute(positions, 3)
+    );
+    geo.setIndex(indices);
+    const mat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(colorVal),
+      transparent: true,
+      opacity,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    return new THREE.Mesh(geo, mat);
+  }
+
   private rebuildPendingBiomePreview(): void {
     this.clearGroupChildren(this.pendingBiomePreviewGroup);
-    const circles = this.state.pendingBiomeStrokes;
-    if (!circles || circles.length === 0) return;
 
-    const biome = BIOME_PRESETS[this.state.drawnBiomeTarget] ?? BIOME_PRESETS.alpine;
-    for (let i = 0; i < circles.length; i++) {
-      const c = circles[i];
-      const patch = this.buildTerrainConformingCirclePatch(
-        c.x,
-        c.z,
-        c.radius,
-        biome.accentSwatch,
-        0.44
+    // 1. Pending Biome Paint strokes
+    const circles = this.state.pendingBiomeStrokes;
+    if (circles && circles.length > 0) {
+      const biome =
+        BIOME_PRESETS[this.state.drawnBiomeTarget] ?? BIOME_PRESETS.alpine;
+      for (let i = 0; i < circles.length; i++) {
+        const c = circles[i];
+        this.pendingBiomePreviewGroup.add(
+          this.buildTerrainConformingCirclePatch(
+            c.x,
+            c.z,
+            c.radius,
+            biome.accentSwatch,
+            0.44
+          )
+        );
+      }
+    }
+
+    // 2. Pending Manual Paths (awaiting Apply)
+    const pendingPaths = this.state.pendingManualPaths ?? [];
+    for (let i = 0; i < pendingPaths.length; i++) {
+      const mp = pendingPaths[i];
+      const ribbon = this.buildTerrainConformingRibbonMesh(
+        mp.points,
+        mp.width * 0.5,
+        0xe5b884,
+        0.64
       );
-      this.pendingBiomePreviewGroup.add(patch);
+      if (ribbon) this.pendingBiomePreviewGroup.add(ribbon);
+    }
+
+    // 3. Pending Manual Rivers (awaiting Apply)
+    const pendingRivers = this.state.pendingManualRivers ?? [];
+    for (let i = 0; i < pendingRivers.length; i++) {
+      const mr = pendingRivers[i];
+      if (!mr.points || mr.points.length < 2) continue;
+      const mid = mr.points[Math.floor(mr.points.length * 0.5)];
+      const col = this.evaluator.getDominantBiomeAt(mid.x, mid.z).riverColor;
+      const ribbon = this.buildTerrainConformingRibbonMesh(
+        mr.points,
+        mr.width * 0.5,
+        col,
+        0.64
+      );
+      if (ribbon) this.pendingBiomePreviewGroup.add(ribbon);
+    }
+
+    // 4. Pending Painted Water / Ice / Mud Surfaces (awaiting Apply)
+    const pendingWaters = this.state.pendingDrawnWaters ?? [];
+    for (let i = 0; i < pendingWaters.length; i++) {
+      const w = pendingWaters[i];
+      const colorHex =
+        w.kind === "ice"
+          ? "#bfeaff"
+          : w.kind === "mud"
+          ? "#8c694a"
+          : w.color;
+      for (let j = 0; j < w.circles.length; j++) {
+        const c = w.circles[j];
+        this.pendingBiomePreviewGroup.add(
+          this.buildTerrainConformingCirclePatch(
+            c.x,
+            c.z,
+            c.radius,
+            colorHex,
+            0.5
+          )
+        );
+      }
+    }
+
+    // 5. Pending Click-Map Custom Pools (awaiting Apply)
+    const pendingPuddles = this.state.pendingCustomPuddles ?? [];
+    if (pendingPuddles.length > 0) {
+      const poolR = Math.max(
+        1.4,
+        Math.min(12.0, 2.5 * this.state.craterRadiusScale)
+      );
+      for (let i = 0; i < pendingPuddles.length; i++) {
+        const p = pendingPuddles[i];
+        this.pendingBiomePreviewGroup.add(
+          this.buildTerrainConformingCirclePatch(
+            p.x,
+            p.z,
+            poolR,
+            "#38bdf8",
+            0.52
+          )
+        );
+      }
+    }
+
+    // 6. Pending Remover Brush Strokes (awaiting Apply)
+    const pendingRemovers = this.state.pendingRemoverStrokes ?? [];
+    for (let i = 0; i < pendingRemovers.length; i++) {
+      const st = pendingRemovers[i];
+      for (let j = 0; j < st.circles.length; j++) {
+        const c = st.circles[j];
+        this.pendingBiomePreviewGroup.add(
+          this.buildTerrainConformingCirclePatch(
+            c.x,
+            c.z,
+            c.radius,
+            "#fb7185",
+            0.46
+          )
+        );
+      }
     }
   }
 
@@ -1461,10 +1637,13 @@ export class ForestSceneEngine {
       mode === "water" ||
       mode === "objects" ||
       mode === "landform" ||
-      mode === "sculpt"
+      mode === "sculpt" ||
+      mode === "remover"
     ) {
       const colorHex =
-        mode === "water"
+        mode === "remover"
+          ? "#fb7185"
+          : mode === "water"
           ? this.state.surfaceBrushKind === "ice"
             ? "#bfeaff"
             : this.state.surfaceBrushKind === "mud"
@@ -1505,57 +1684,19 @@ export class ForestSceneEngine {
         mode === "river"
           ? this.state.riverWidth * 0.5
           : this.state.manualPathWidth * 0.5;
-      const positions: number[] = [];
-      const indices: number[] = [];
-
-      for (let i = 0; i < pts.length; i++) {
-        const prev = pts[Math.max(0, i - 1)];
-        const next = pts[Math.min(pts.length - 1, i + 1)];
-        let tx = next.x - prev.x;
-        let tz = next.z - prev.z;
-        const len = Math.hypot(tx, tz) || 1;
-        tx /= len;
-        tz /= len;
-        const nx = -tz;
-        const nz = tx;
-
-        const lx = pts[i].x - nx * halfW;
-        const lz = pts[i].z - nz * halfW;
-        const rx = pts[i].x + nx * halfW;
-        const rz = pts[i].z + nz * halfW;
-        const ly = this.evaluator.getTerrainHeight(lx, lz) + 0.28;
-        const ry = this.evaluator.getTerrainHeight(rx, rz) + 0.28;
-        positions.push(lx, ly, lz, rx, ry, rz);
-
-        if (i < pts.length - 1) {
-          const a = i * 2;
-          const b = i * 2 + 1;
-          const c = a + 2;
-          const d = b + 2;
-          indices.push(a, c, b, b, c, d);
-        }
-      }
-
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute(
-        "position",
-        new THREE.Float32BufferAttribute(positions, 3)
-      );
-      geo.setIndex(indices);
       const previewMid = pts[Math.floor(pts.length * 0.5)];
-      const mat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(
-          mode === "river"
-            ? this.evaluator.getDominantBiomeAt(previewMid.x, previewMid.z)
-                .riverColor
-            : 0xe5b884
-        ),
-        transparent: true,
-        opacity: 0.62,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      });
-      this.activeStrokePreviewGroup.add(new THREE.Mesh(geo, mat));
+      const col =
+        mode === "river"
+          ? this.evaluator.getDominantBiomeAt(previewMid.x, previewMid.z)
+              .riverColor
+          : 0xe5b884;
+      const ribbon = this.buildTerrainConformingRibbonMesh(
+        pts,
+        halfW,
+        col,
+        0.62
+      );
+      if (ribbon) this.activeStrokePreviewGroup.add(ribbon);
     }
   }
 
@@ -1567,7 +1708,9 @@ export class ForestSceneEngine {
     }
 
     const radius =
-      mode === "biome"
+      mode === "remover"
+        ? this.state.removerBrushRadius
+        : mode === "biome"
         ? this.state.biomeBrushRadius
         : mode === "water"
         ? this.state.waterBrushRadius
@@ -1582,7 +1725,9 @@ export class ForestSceneEngine {
         : this.state.manualPathWidth * 0.5;
 
     const colorHex =
-      mode === "biome"
+      mode === "remover"
+        ? "#fb7185"
+        : mode === "biome"
         ? BIOME_PRESETS[this.state.drawnBiomeTarget]?.accentSwatch ?? "#a8e6cf"
         : mode === "water"
         ? this.state.surfaceBrushKind === "ice"
@@ -1767,6 +1912,10 @@ export class ForestSceneEngine {
       const bucket = this.getOrCreateBiomeBucket(river.dominantBiome);
       const biome = bucket.biome;
       const geo = this.buildContouredRiverGeometry(river);
+      if (!geo.index || geo.index.count < 3) {
+        geo.dispose();
+        return;
+      }
 
       const isSwamp = biome.hasLilypads;
       const isIce = biome.poolKind === "ice";
@@ -2013,6 +2162,15 @@ export class ForestSceneEngine {
       const samples = river.samples;
       for (let i = 1; i < samples.length - 1; i++) {
         const s = samples[i];
+        if (
+          this.evaluator.getRiverEffectiveRemovalFactor(
+            s.x,
+            s.z,
+            river.isManual
+          ) > 0.45
+        ) {
+          continue;
+        }
         const biome = this.evaluator.getDominantBiomeAt(s.x, s.z);
         if (!biome.hasLilypads) continue;
         const bucket = this.getOrCreateBiomeBucket(biome.id);
@@ -2209,6 +2367,7 @@ export class ForestSceneEngine {
 
         if (this.evaluator.isObjectRemoved("tree", x, z)) continue;
         if (this.evaluator.isInsideLandformCrater(x, z, 1.5)) continue;
+        if (this.evaluator.isOnMountain(x, z, 1.2)) continue;
         if (zone.gx === 0 && zone.gz === 0 && Math.hypot(x, z) < 5.2) continue;
         if (this.evaluator.isInRiver(x, z, 1.6)) continue;
         if (this.evaluator.isInDrawnWater(x, z, 1.5)) continue;
@@ -2333,6 +2492,7 @@ export class ForestSceneEngine {
 
           if (this.evaluator.isObjectRemoved("tree", x, z)) continue;
           if (this.evaluator.isInsideLandformCrater(x, z, 1.4)) continue;
+          if (this.evaluator.isOnMountain(x, z, 1.2)) continue;
           const localBiome = this.evaluator.getDominantBiomeAt(x, z);
           if (!localBiome.hasCacti || cactusRng() > localBiome.cactusDensity) {
             continue;
@@ -2935,7 +3095,9 @@ export class ForestSceneEngine {
       this.activeSculptTargetY = hit.point.y;
       this.activeStrokePoints = [{ x: hit.point.x, z: hit.point.z }];
       const r =
-        this.state.brushMode === "water"
+        this.state.brushMode === "remover"
+          ? this.state.removerBrushRadius
+          : this.state.brushMode === "water"
           ? this.state.waterBrushRadius
           : this.state.brushMode === "objects"
           ? this.state.objectBrushRadius
@@ -2969,10 +3131,13 @@ export class ForestSceneEngine {
       mode === "water" ||
       mode === "objects" ||
       mode === "landform" ||
-      mode === "sculpt"
+      mode === "sculpt" ||
+      mode === "remover"
     ) {
       const r =
-        mode === "water"
+        mode === "remover"
+          ? this.state.removerBrushRadius
+          : mode === "water"
           ? this.state.waterBrushRadius
           : mode === "objects"
           ? this.state.objectBrushRadius
@@ -2986,6 +3151,8 @@ export class ForestSceneEngine {
       const spacingScale =
         mode === "objects"
           ? 0.72
+          : mode === "remover"
+          ? 0.42
           : mode === "landform"
           ? 0.42
           : mode === "sculpt"
@@ -3021,6 +3188,11 @@ export class ForestSceneEngine {
 
       if (mode === "biome" && circles.length > 0) {
         this.callbacks.onAppendBiomeStrokes?.(circles);
+      } else if (mode === "remover" && circles.length > 0) {
+        this.callbacks.onAppendRemoverStroke?.(
+          this.state.removerTarget,
+          circles
+        );
       } else if (mode === "water" && circles.length > 0) {
         this.callbacks.onCommitDrawnWater?.(circles);
       } else if (mode === "objects" && circles.length > 0) {

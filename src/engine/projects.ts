@@ -87,6 +87,10 @@ function sanitizeZones(
       clean.mudCoverage = cfg.mudCoverage;
     if (typeof cfg.puddleDepth === "number")
       clean.puddleDepth = cfg.puddleDepth;
+    if (typeof cfg.puddleDepthMin === "number")
+      clean.puddleDepthMin = cfg.puddleDepthMin;
+    if (typeof cfg.puddleDepthMax === "number")
+      clean.puddleDepthMax = cfg.puddleDepthMax;
     out[k] = clean;
   }
   return out;
@@ -104,9 +108,71 @@ export function normalizeWorldState(raw: Partial<WorldState>): WorldState {
   const selectedZones: ZoneKey[] =
     rawSelectedList.length > 0 ? rawSelectedList : [selectedZone];
 
+  const legacyPuddleDepth =
+    typeof raw.puddleDepth === "number" && Number.isFinite(raw.puddleDepth)
+      ? Math.max(0.05, Math.min(12.0, raw.puddleDepth))
+      : base.puddleDepth;
+  const rawPuddleMin =
+    typeof raw.puddleDepthMin === "number" && Number.isFinite(raw.puddleDepthMin)
+      ? Math.max(0.05, Math.min(12.0, raw.puddleDepthMin))
+      : typeof raw.puddleDepth === "number"
+      ? Math.max(0.05, Number((legacyPuddleDepth * 0.7).toFixed(2)))
+      : base.puddleDepthMin;
+  const rawPuddleMax =
+    typeof raw.puddleDepthMax === "number" && Number.isFinite(raw.puddleDepthMax)
+      ? Math.max(0.05, Math.min(12.0, raw.puddleDepthMax))
+      : typeof raw.puddleDepth === "number"
+      ? Math.min(12.0, Number((legacyPuddleDepth * 1.3).toFixed(2)))
+      : base.puddleDepthMax;
+  const puddleDepthMin = Math.min(rawPuddleMin, rawPuddleMax);
+  const puddleDepthMax = Math.max(rawPuddleMin, rawPuddleMax);
+
+  const legacyWaterDepth =
+    typeof raw.waterBrushDepth === "number" && Number.isFinite(raw.waterBrushDepth)
+      ? Math.max(0.2, Math.min(4.0, raw.waterBrushDepth))
+      : base.waterBrushDepth;
+  const rawWaterMin =
+    typeof raw.waterBrushDepthMin === "number" &&
+    Number.isFinite(raw.waterBrushDepthMin)
+      ? Math.max(0.2, Math.min(4.0, raw.waterBrushDepthMin))
+      : typeof raw.waterBrushDepth === "number"
+      ? Math.max(0.2, Number((legacyWaterDepth * 0.7).toFixed(2)))
+      : base.waterBrushDepthMin;
+  const rawWaterMax =
+    typeof raw.waterBrushDepthMax === "number" &&
+    Number.isFinite(raw.waterBrushDepthMax)
+      ? Math.max(0.2, Math.min(4.0, raw.waterBrushDepthMax))
+      : typeof raw.waterBrushDepth === "number"
+      ? Math.min(4.0, Number((legacyWaterDepth * 1.3).toFixed(2)))
+      : base.waterBrushDepthMax;
+  const waterBrushDepthMin = Math.min(rawWaterMin, rawWaterMax);
+  const waterBrushDepthMax = Math.max(rawWaterMin, rawWaterMax);
+
+  const keepElementsInPlace = Boolean(raw.keepElementsInPlace);
+  const lockedLayoutSeed =
+    keepElementsInPlace &&
+    typeof raw.lockedLayoutSeed === "number" &&
+    Number.isFinite(raw.lockedLayoutSeed)
+      ? raw.lockedLayoutSeed
+      : keepElementsInPlace
+      ? typeof raw.seed === "number" && Number.isFinite(raw.seed)
+        ? raw.seed
+        : base.seed
+      : null;
+
   const merged: WorldState = {
     ...base,
     ...raw,
+    keepElementsInPlace,
+    lockedLayoutSeed,
+    puddleDepth: Number(((puddleDepthMin + puddleDepthMax) * 0.5).toFixed(2)),
+    puddleDepthMin,
+    puddleDepthMax,
+    waterBrushDepth: Number(
+      ((waterBrushDepthMin + waterBrushDepthMax) * 0.5).toFixed(2)
+    ),
+    waterBrushDepthMin,
+    waterBrushDepthMax,
     zones,
     selectedZone,
     selectedZones,
@@ -123,6 +189,7 @@ export function normalizeWorldState(raw: Partial<WorldState>): WorldState {
         ? Math.max(0.5, Math.min(2.0, raw.terrainSubdiv))
         : base.terrainSubdiv,
     customPuddles: Array.isArray(raw.customPuddles) ? raw.customPuddles : [],
+    pendingCustomPuddles: [],
     pendingBiomeStrokes: Array.isArray(raw.pendingBiomeStrokes)
       ? raw.pendingBiomeStrokes
       : [],
@@ -130,6 +197,7 @@ export function normalizeWorldState(raw: Partial<WorldState>): WorldState {
       ? raw.drawnBiomeRegions
       : [],
     manualPaths: Array.isArray(raw.manualPaths) ? raw.manualPaths : [],
+    pendingManualPaths: [],
     removedAutoPaths: Array.isArray(raw.removedAutoPaths)
       ? Array.from(
           new Set(
@@ -140,6 +208,7 @@ export function normalizeWorldState(raw: Partial<WorldState>): WorldState {
         )
       : [],
     manualRivers: Array.isArray(raw.manualRivers) ? raw.manualRivers : [],
+    pendingManualRivers: [],
     removedAutoRivers: Array.isArray(raw.removedAutoRivers)
       ? Array.from(
           new Set(
@@ -155,11 +224,19 @@ export function normalizeWorldState(raw: Partial<WorldState>): WorldState {
           kind: dw.kind ?? "water",
         }))
       : [],
+    pendingDrawnWaters: [],
     manualTrees: Array.isArray(raw.manualTrees) ? raw.manualTrees : [],
     manualStones: Array.isArray(raw.manualStones) ? raw.manualStones : [],
     removedObjects: Array.isArray(raw.removedObjects)
       ? raw.removedObjects
       : [],
+    removerTarget: raw.removerTarget ?? base.removerTarget,
+    removerBrushRadius:
+      typeof raw.removerBrushRadius === "number" &&
+      Number.isFinite(raw.removerBrushRadius)
+        ? Math.max(1.0, Math.min(20.0, raw.removerBrushRadius))
+        : base.removerBrushRadius,
+    pendingRemoverStrokes: [],
     landformFeatures: Array.isArray(raw.landformFeatures)
       ? raw.landformFeatures
           .filter(
@@ -183,6 +260,15 @@ export function normalizeWorldState(raw: Partial<WorldState>): WorldState {
             circles: lf.circles,
           }))
       : [],
+    mountainPathsEnabled:
+      typeof raw.mountainPathsEnabled === "boolean"
+        ? raw.mountainPathsEnabled
+        : base.mountainPathsEnabled,
+    mountainPathLevels:
+      typeof raw.mountainPathLevels === "number" &&
+      Number.isFinite(raw.mountainPathLevels)
+        ? Math.max(2, Math.min(5, Math.round(raw.mountainPathLevels)))
+        : base.mountainPathLevels,
     sculptStrokes: Array.isArray(raw.sculptStrokes) ? raw.sculptStrokes : [],
   };
   return merged;

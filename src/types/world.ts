@@ -36,7 +36,8 @@ export type TerrainBrushMode =
   | "water"
   | "objects"
   | "landform"
-  | "sculpt";
+  | "sculpt"
+  | "remover";
 
 export type SurfacePaintKind = "water" | "ice" | "mud";
 
@@ -56,6 +57,17 @@ export type GridPresetId = "1x1" | "2x2" | "3x3" | "4x4" | "6x6" | "8x8";
 
 export type ObjectBrushAction = "add" | "remove";
 export type ObjectBrushTarget = "pond" | "tree" | "stone" | "all";
+export type RemoverTarget =
+  | "all"
+  | "tree"
+  | "stone"
+  | "pond"
+  | "path"
+  | "river"
+  | "water"
+  | "landform"
+  | "biome"
+  | "sculpt";
 export type TreeSpeciesChoice = "auto" | "pine" | "broadleaf";
 export type SculptOp = "raise" | "lower" | "smooth" | "flatten" | "noise";
 
@@ -116,10 +128,16 @@ export interface ManualStoneItem {
 
 export interface RemovedObjectMask {
   id: string;
-  target: ObjectBrushTarget;
+  target: RemoverTarget;
   x: number;
   z: number;
   radius: number;
+}
+
+export interface PendingRemoverStroke {
+  id: string;
+  target: RemoverTarget;
+  circles: BrushCircle[];
 }
 
 export type LandformKind = "mountain" | "mud_volcano" | "volcano";
@@ -232,7 +250,9 @@ export interface ZoneConfig {
   groundDetail?: number; // 0..1 (undefined = inherit global)
   pathCount?: number; // 0..5 (undefined = inherit global)
   mudCoverage?: number; // 0..1 (undefined = inherit global)
-  puddleDepth?: number; // 0.05..12.0 (undefined = inherit global)
+  puddleDepth?: number; // 0.05..12.0 (legacy/midpoint, undefined = inherit global)
+  puddleDepthMin?: number; // 0.05..12.0 (undefined = inherit global)
+  puddleDepthMax?: number; // 0.05..12.0 (undefined = inherit global)
 }
 
 export interface CustomPuddle {
@@ -242,6 +262,8 @@ export interface CustomPuddle {
 
 export interface WorldState {
   seed: number;
+  keepElementsInPlace: boolean;
+  lockedLayoutSeed: number | null;
   lighting: LightingPresetId;
   fogEnabled: boolean;
   graphicsQuality: GraphicsQuality;
@@ -260,13 +282,16 @@ export interface WorldState {
   pathCount: number; // 0..5
   pathWidth: number; // 1.2..6.0
   mudCoverage: number; // 0..1
-  puddleDepth: number; // 0.05..12.0
+  puddleDepth: number; // 0.05..12.0 (midpoint / legacy)
+  puddleDepthMin: number; // 0.05..12.0
+  puddleDepthMax: number; // 0.05..12.0
   craterRadiusScale: number; // 0.45..12.0
   terrainSubdiv: number; // 0.5..2.0
   mudSubdiv: number; // 1..32
   puddleMode: PuddleMode;
   separateSurfaceZones: boolean;
   customPuddles: CustomPuddle[];
+  pendingCustomPuddles: CustomPuddle[];
   groundTiling: number; // 2..32
   zones: Record<string, ZoneConfig>;
   selectedZone: ZoneKey;
@@ -280,17 +305,22 @@ export interface WorldState {
   drawnBiomeRegions: DrawnBiomeRegion[];
   manualPathWidth: number;
   manualPaths: ManualPathStroke[];
+  pendingManualPaths: ManualPathStroke[];
   removedAutoPaths: number[];
   riverCount: number; // 0..3
   riverWidth: number; // 1.6..6.5
   riverDepth: number; // 0.3..2.2
   manualRivers: ManualRiverStroke[];
+  pendingManualRivers: ManualRiverStroke[];
   removedAutoRivers: number[];
   surfaceBrushKind: SurfacePaintKind;
   waterBrushRadius: number; // 1.8..14.0
-  waterBrushDepth: number; // 0.3..4.0
+  waterBrushDepth: number; // 0.3..4.0 (midpoint / legacy)
+  waterBrushDepthMin: number; // 0.2..4.0
+  waterBrushDepthMax: number; // 0.2..4.0
   waterBrushColor: string; // hex
   drawnWaters: DrawnWaterBody[];
+  pendingDrawnWaters: DrawnWaterBody[];
   // Object Add/Remove Brush (Ponds, Trees, Stones)
   objectBrushAction: ObjectBrushAction;
   objectBrushTarget: ObjectBrushTarget;
@@ -300,6 +330,10 @@ export interface WorldState {
   manualTrees: ManualTreeItem[];
   manualStones: ManualStoneItem[];
   removedObjects: RemovedObjectMask[];
+  // Per-Element Remover Brush
+  removerTarget: RemoverTarget;
+  removerBrushRadius: number;
+  pendingRemoverStrokes: PendingRemoverStroke[];
   // Landform Generator Brush (Mountains, Mud Volcanoes, Volcanoes)
   landformKind: LandformKind;
   landformBrushRadius: number;
@@ -308,6 +342,8 @@ export interface WorldState {
   landformRoughness: number;
   landformFillLevel: number;
   landformFeatures: LandformFeature[];
+  mountainPathsEnabled: boolean;
+  mountainPathLevels: number; // 2..5 terraced levels with paths
   // Terrain Height / Smoothness Sculpt Brush
   sculptOp: SculptOp;
   sculptRadius: number;
