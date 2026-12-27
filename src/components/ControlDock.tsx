@@ -5,6 +5,7 @@ import {
   ArrowUp,
   Box,
   Brush,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -122,6 +123,10 @@ interface ControlDockProps {
   matTarget: TextureTargetId;
   matStyle: StylePresetId;
   matKeywords: string;
+  hasPendingChanges: boolean;
+  pendingChangeCount: number;
+  onApplyChanges: () => void;
+  onDiscardChanges: () => void;
   onTabChange: (tab: DockTab) => void;
   onDockPositionChange: (pos: DockPosition) => void;
   onToggleIconsOnly: () => void;
@@ -223,8 +228,8 @@ const SliderRow: React.FC<SliderRowProps> = ({
   const pct = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
 
   return (
-    <div className="flex flex-col gap-1.5">
-      <div className="flex items-center justify-between gap-2 text-[11px]">
+    <div className="flex flex-col gap-1.5 min-w-0">
+      <div className="flex items-center justify-between gap-2 text-[11px] min-w-0">
         <span style={{ color: colors.textSecondary }} className="font-medium truncate">
           {label}
         </span>
@@ -268,6 +273,10 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   matTarget,
   matStyle,
   matKeywords,
+  hasPendingChanges,
+  pendingChangeCount,
+  onApplyChanges,
+  onDiscardChanges,
   onTabChange,
   onDockPositionChange,
   onToggleIconsOnly,
@@ -533,7 +542,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
               className={`${cardRight("md:col-span-7")} p-3.5 flex flex-col justify-between gap-2.5`}
             >
               <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <div
                     className="text-xs font-semibold flex items-center gap-2"
                     style={{ color: colors.textPrimary }}
@@ -543,7 +552,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                     </span>
                   </div>
                   <p
-                    className="text-[11px] mt-0.5 truncate"
+                    className={`text-[11px] mt-0.5 ${isSideDock ? "leading-snug" : "truncate"}`}
                     style={{ color: colors.textSecondary }}
                   >
                     {selectedBiome.description}
@@ -635,7 +644,9 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                           ? colors.buttonPrimaryText
                           : colors.textPrimary,
                       }}
-                      className={`${cornerClass} p-2.5 text-left flex flex-col gap-1.5 cursor-pointer transition-all duration-150 hover:opacity-92`}
+                      className={`${cornerClass} ${
+                        isSideDock ? "p-2" : "p-2.5"
+                      } text-left flex flex-col gap-1.5 cursor-pointer transition-all duration-150 hover:opacity-92 min-w-0`}
                     >
                       <div className="flex items-center gap-1">
                         <span
@@ -848,7 +859,11 @@ export const ControlDock: React.FC<ControlDockProps> = ({
 
                 <div
                   style={{ backgroundColor: colors.cardSurface }}
-                  className={`${cardBottomRight("md:col-span-4")} p-3.5 grid grid-cols-2 gap-x-3 gap-y-2.5 items-center`}
+                  className={`${cardBottomRight("md:col-span-4")} p-3.5 grid ${
+                    isSideDock
+                      ? "grid-cols-1 gap-y-2.5"
+                      : "grid-cols-2 gap-x-3 gap-y-2.5"
+                  } items-center`}
                 >
                   <SliderRow
                     label="Auto Paths"
@@ -1007,10 +1022,16 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                         opacity:
                           state.pendingBiomeStrokes.length === 0 ? 0.45 : 1,
                       }}
-                      className="flex-1 px-3 py-1.5 inline-flex items-center justify-center gap-1.5 rounded-full text-[11px] font-semibold whitespace-nowrap cursor-pointer disabled:cursor-not-allowed hover:opacity-92"
+                      className={`${
+                        isSideDock ? "w-full" : "flex-1"
+                      } px-3 py-1.5 inline-flex items-center justify-center gap-1.5 rounded-full text-[11px] font-semibold whitespace-nowrap cursor-pointer disabled:cursor-not-allowed hover:opacity-92`}
                     >
                       <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                      <span>Transform Drawn into Selected Biome</span>
+                      <span>
+                        {isSideDock
+                          ? "Transform Drawn Region"
+                          : "Transform Drawn into Selected Biome"}
+                      </span>
                     </button>
 
                     <button
@@ -1057,7 +1078,11 @@ export const ControlDock: React.FC<ControlDockProps> = ({
               <div className={twoColGrid}>
                 <div
                   style={{ backgroundColor: colors.cardSurface }}
-                  className={`${cardBottomLeft("md:col-span-6")} p-3.5 grid grid-cols-1 sm:grid-cols-3 gap-3.5 items-center`}
+                  className={`${cardBottomLeft("md:col-span-6")} p-3.5 grid ${
+                    isSideDock
+                      ? "grid-cols-1 gap-y-2.5"
+                      : "grid-cols-1 sm:grid-cols-3 gap-3.5"
+                  } items-center`}
                 >
                   <SliderRow
                     label="Auto Paths"
@@ -1234,7 +1259,11 @@ export const ControlDock: React.FC<ControlDockProps> = ({
               <div className={twoColGrid}>
                 <div
                   style={{ backgroundColor: colors.cardSurface }}
-                  className={`${cardBottomLeft("md:col-span-6")} p-3.5 grid grid-cols-1 sm:grid-cols-3 gap-3.5 items-center`}
+                  className={`${cardBottomLeft("md:col-span-6")} p-3.5 grid ${
+                    isSideDock
+                      ? "grid-cols-1 gap-y-2.5"
+                      : "grid-cols-1 sm:grid-cols-3 gap-3.5"
+                  } items-center`}
                 >
                   <SliderRow
                     label="Auto Rivers"
@@ -1500,7 +1529,11 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                     )}
                   </div>
 
-                  <div className="grid grid-cols-2 gap-4">
+                  <div
+                    className={`grid ${
+                      isSideDock ? "grid-cols-1 gap-y-2.5" : "grid-cols-2 gap-4"
+                    }`}
+                  >
                     <SliderRow
                       label="Surface Brush Size"
                       valueLabel={`${state.waterBrushRadius.toFixed(1)}m`}
@@ -1528,7 +1561,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
 
                 <div
                   style={{ backgroundColor: colors.cardSurface }}
-                  className={`${cardBottomRight("md:col-span-5")} p-3.5 flex items-center justify-between gap-2`}
+                  className={`${cardBottomRight("md:col-span-5")} p-3.5 flex flex-wrap items-center justify-between gap-2`}
                 >
                   <div className="min-w-0">
                     <div
@@ -1671,11 +1704,23 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                     />
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
-                    <div className="sm:col-span-7">
+                  <div
+                    className={`grid ${
+                      isSideDock
+                        ? "grid-cols-1 gap-2.5"
+                        : "grid-cols-1 sm:grid-cols-12 gap-3"
+                    } items-center`}
+                  >
+                    <div className={isSideDock ? "min-w-0" : "sm:col-span-7 min-w-0"}>
                       {state.objectBrushAction === "add" &&
                       state.objectBrushTarget === "stone" ? (
-                        <div className="grid grid-cols-4 sm:grid-cols-7 gap-[4px]">
+                        <div
+                          className={`grid ${
+                            isSideDock
+                              ? "grid-cols-4 gap-[4px]"
+                              : "grid-cols-4 sm:grid-cols-7 gap-[4px]"
+                          }`}
+                        >
                           {(
                             [
                               {
@@ -1691,12 +1736,13 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                             ] as const
                           ).map((st, idx, arr) => {
                             const active = state.stoneBrushType === st.id;
-                            const rad =
-                              idx === 0
-                                ? "rounded-l-[10px] rounded-r-[4px]"
-                                : idx === arr.length - 1
-                                ? "rounded-r-[10px] rounded-l-[4px]"
-                                : "rounded-[4px]";
+                            const rad = isSideDock
+                              ? "rounded-[8px]"
+                              : idx === 0
+                              ? "rounded-l-[10px] rounded-r-[4px]"
+                              : idx === arr.length - 1
+                              ? "rounded-r-[10px] rounded-l-[4px]"
+                              : "rounded-[4px]";
                             return (
                               <button
                                 key={st.id}
@@ -1716,7 +1762,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                                     ? colors.buttonPrimaryText
                                     : colors.textPrimary,
                                 }}
-                                className={`${rad} px-1.5 py-1.5 flex flex-col items-center gap-1 cursor-pointer hover:opacity-90`}
+                                className={`${rad} px-1.5 py-1.5 flex flex-col items-center gap-1 cursor-pointer hover:opacity-90 min-w-0`}
                               >
                                 <span
                                   className="w-4 h-1.5 rounded-full"
@@ -1770,7 +1816,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                       )}
                     </div>
 
-                    <div className="sm:col-span-5">
+                    <div className={isSideDock ? "min-w-0" : "sm:col-span-5 min-w-0"}>
                       <SliderRow
                         label="Brush Size"
                         valueLabel={`${state.objectBrushRadius.toFixed(1)}m`}
@@ -1900,7 +1946,13 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                     />
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  <div
+                    className={`grid ${
+                      isSideDock
+                        ? "grid-cols-1 gap-y-2.5"
+                        : "grid-cols-2 sm:grid-cols-3 gap-3"
+                    }`}
+                  >
                     <SliderRow
                       label="Brush Size"
                       valueLabel={`${state.landformBrushRadius.toFixed(1)}m`}
@@ -1937,7 +1989,11 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                   </div>
 
                   {state.landformKind !== "mountain" && (
-                    <div className="grid grid-cols-2 gap-4">
+                    <div
+                      className={`grid ${
+                        isSideDock ? "grid-cols-1 gap-y-2.5" : "grid-cols-2 gap-4"
+                      }`}
+                    >
                       <SliderRow
                         label="Crater Depth"
                         valueLabel={`${Math.round(state.landformCraterDepth * 100)}%`}
@@ -2068,7 +2124,11 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                     />
                   </div>
 
-                  <div className="grid grid-cols-2 gap-4">
+                  <div
+                    className={`grid ${
+                      isSideDock ? "grid-cols-1 gap-y-2.5" : "grid-cols-2 gap-4"
+                    }`}
+                  >
                     <SliderRow
                       label="Sculpt Radius"
                       valueLabel={`${state.sculptRadius.toFixed(1)}m`}
@@ -2283,7 +2343,11 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-4 items-center">
+              <div
+                className={`grid ${
+                  isSideDock ? "grid-cols-1 gap-y-2.5" : "grid-cols-2 gap-4"
+                } items-center`}
+              >
                 <SliderRow
                   label="Global Tree Density"
                   valueLabel={`${state.density}%`}
@@ -2313,7 +2377,11 @@ export const ControlDock: React.FC<ControlDockProps> = ({
         {activeTab === "trees" && (
           <div
             style={{ backgroundColor: colors.cardSurface }}
-            className="rounded-[16px] p-3.5 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-x-5 gap-y-3"
+            className={`rounded-[16px] p-3.5 grid ${
+              isSideDock
+                ? "grid-cols-1 gap-y-3"
+                : "grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-x-5 gap-y-3"
+            }`}
           >
             <SliderRow
               label="Pine / Broadleaf Mix"
@@ -2451,7 +2519,9 @@ export const ControlDock: React.FC<ControlDockProps> = ({
 
                 <div
                   style={{ backgroundColor: colors.nestedElementSurface }}
-                  className="grid grid-cols-8 gap-[3px] p-1.5 rounded-[12px]"
+                  className={`grid grid-cols-8 gap-[3px] p-1.5 rounded-[12px] ${
+                    isSideDock ? "max-w-[208px] w-full mx-auto" : ""
+                  }`}
                   role="grid"
                   aria-label="Clickable chunk selector grid"
                 >
@@ -2597,7 +2667,13 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-3.5 gap-y-2.5">
+                <div
+                  className={`grid ${
+                    isSideDock
+                      ? "grid-cols-1 gap-y-2.5"
+                      : "grid-cols-2 sm:grid-cols-3 gap-x-3.5 gap-y-2.5"
+                  }`}
+                >
                   <SliderRow
                     label={
                       isChunkScope && primaryChunkCfg?.terrainRelief !== undefined
@@ -2746,7 +2822,11 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                     />
                   );
                 })()}
-                <div className="grid grid-cols-2 gap-3">
+                <div
+                  className={`grid ${
+                    isSideDock ? "grid-cols-1 gap-y-2.5" : "grid-cols-2 gap-3"
+                  }`}
+                >
                   <SliderRow
                     label="Crater Radius"
                     valueLabel={`${state.craterRadiusScale.toFixed(2)}×`}
@@ -3072,8 +3152,8 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                 })}
               </div>
 
-              <div className="flex items-center justify-between gap-2">
-                <div className="w-28">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className={isSideDock ? "flex-1 min-w-[110px]" : "w-28"}>
                   <SliderRow
                     label="Tile"
                     valueLabel={`${state.groundTiling}×`}
@@ -3585,6 +3665,59 @@ export const ControlDock: React.FC<ControlDockProps> = ({
     </>
   );
 
+  const applyActionBar = (compact: boolean) => (
+    <div className="flex items-center gap-1.5 shrink-0">
+      {hasPendingChanges && (
+        <button
+          type="button"
+          onClick={onDiscardChanges}
+          title="Discard unapplied changes"
+          aria-label="Discard unapplied changes"
+          style={{
+            backgroundColor: colors.nestedElementSurface,
+            color: colors.textPrimary,
+          }}
+          className={`inline-flex items-center justify-center gap-1 rounded-full ${
+            compact ? "px-2.5 py-1 text-[11px]" : "px-3 py-1.5 text-[11px]"
+          } font-semibold whitespace-nowrap cursor-pointer transition-opacity hover:opacity-85`}
+        >
+          <RotateCcw className="w-3 h-3 shrink-0" />
+          <span>Discard</span>
+        </button>
+      )}
+      <button
+        type="button"
+        disabled={!hasPendingChanges}
+        onClick={onApplyChanges}
+        title={
+          hasPendingChanges
+            ? `Apply ${pendingChangeCount} pending ${
+                pendingChangeCount === 1 ? "change" : "changes"
+              } (Enter)`
+            : "All changes applied"
+        }
+        aria-label="Apply changes"
+        style={{
+          backgroundColor: hasPendingChanges
+            ? colors.buttonPrimary
+            : colors.nestedElementSurface,
+          color: hasPendingChanges
+            ? colors.buttonPrimaryText
+            : colors.textSecondary,
+          opacity: hasPendingChanges ? 1 : 0.65,
+        }}
+        className={`inline-flex items-center justify-center gap-1.5 rounded-full ${
+          compact ? "px-3 py-1 text-[11px]" : "px-3.5 py-1.5 text-xs"
+        } font-semibold whitespace-nowrap cursor-pointer disabled:cursor-default transition-all duration-150 active:scale-[0.98] hover:opacity-92`}
+      >
+        <Check className="w-3.5 h-3.5 shrink-0" />
+        <span className="tabular-nums">
+          {hasPendingChanges ? `Apply (${pendingChangeCount})` : "Apply"}
+        </span>
+      </button>
+    </div>
+  );
+
   if (isSideDock) {
     return (
       <div
@@ -3626,9 +3759,36 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                 backgroundColor: colors.appBackground,
                 border: `1px solid ${colors.hairline}`,
               }}
-              className="pointer-events-auto rounded-[20px] p-3 shadow-2xl w-[min(370px,calc(100vw-92px))] max-h-[calc(100vh-88px)] overflow-y-auto dock-scroll"
+              className="pointer-events-auto rounded-[20px] shadow-2xl w-[min(392px,calc(100vw-88px))] max-h-[calc(100vh-88px)] flex flex-col overflow-hidden"
             >
-              {optionsContent}
+              <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden dock-scroll p-3">
+                {optionsContent}
+              </div>
+
+              {/* Sticky Apply / Discard Footer Bar */}
+              <div
+                style={{
+                  borderTop: `1px solid ${colors.hairline}`,
+                  backgroundColor: colors.appBackground,
+                }}
+                className="shrink-0 px-3 py-2 flex items-center justify-between gap-2"
+              >
+                <span
+                  className="text-[11px] font-medium truncate tabular-nums"
+                  style={{
+                    color: hasPendingChanges
+                      ? colors.textPrimary
+                      : colors.textSecondary,
+                  }}
+                >
+                  {hasPendingChanges
+                    ? `${pendingChangeCount} pending ${
+                        pendingChangeCount === 1 ? "change" : "changes"
+                      }`
+                    : "Scene up to date"}
+                </span>
+                {applyActionBar(true)}
+              </div>
             </div>
           </>
         )}
@@ -3673,22 +3833,25 @@ export const ControlDock: React.FC<ControlDockProps> = ({
               {collapseIconButton}
             </div>
 
-            <div
-              className="hidden xl:flex items-center gap-2 text-[11px] mr-1"
-              style={{ color: colors.textSecondary }}
-            >
-              <span>
-                {targetChunkKeys.length > 1
-                  ? `${targetChunkKeys.length} Chunks`
-                  : selectedCoord.compass}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span
-                style={{ color: colors.textPrimary }}
-                className="font-semibold"
+            <div className="flex items-center gap-2.5 ml-auto">
+              <div
+                className="hidden xl:flex items-center gap-2 text-[11px]"
+                style={{ color: colors.textSecondary }}
               >
-                {selectedBiome.shortName}
-              </span>
+                <span>
+                  {targetChunkKeys.length > 1
+                    ? `${targetChunkKeys.length} Chunks`
+                    : selectedCoord.compass}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span
+                  style={{ color: colors.textPrimary }}
+                  className="font-semibold"
+                >
+                  {selectedBiome.shortName}
+                </span>
+              </div>
+              {applyActionBar(true)}
             </div>
           </div>
 
