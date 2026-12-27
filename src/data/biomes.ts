@@ -713,11 +713,18 @@ export function buildGridPresetZones(
   axis.forEach((gz) => {
     axis.forEach((gx) => {
       const key = makeZoneKey(gx, gz);
-      zones[key] = {
-        gx,
-        gz,
-        biome: existing?.[key]?.biome ?? getDefaultBiomeForCoord(gx, gz),
-      };
+      const prev = existing?.[key];
+      zones[key] = prev
+        ? {
+            ...prev,
+            gx,
+            gz,
+          }
+        : {
+            gx,
+            gz,
+            biome: getDefaultBiomeForCoord(gx, gz),
+          };
     });
   });
   return zones;

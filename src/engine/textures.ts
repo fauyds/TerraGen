@@ -1452,7 +1452,7 @@ export function createZoneTerrainTexture(
         }
       }
 
-      // Per-zone local custom trails
+      // Per-zone local & linked inter-zone trails
       for (let i = 0; i < zoneLocalPaths.length; i++) {
         const zp = zoneLocalPaths[i];
         if (
@@ -1463,14 +1463,17 @@ export function createZoneTerrainTexture(
         ) {
           continue;
         }
-        const fade = evalZoneFeatherMask(
-          worldX,
-          worldZ,
-          zp.cx,
-          zp.cz,
-          zp.half,
-          zp.feather
-        );
+        const fade =
+          zp.feather > 0
+            ? evalZoneFeatherMask(
+                worldX,
+                worldZ,
+                zp.cx,
+                zp.cz,
+                zp.half,
+                zp.feather
+              )
+            : 1.0;
         if (fade <= 0.005) continue;
         let bestSq = Infinity;
         const pts = zp.points;

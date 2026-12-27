@@ -46,7 +46,7 @@ import {
   mergeNonIndexedGeometries,
   TreeGeometrySet,
 } from "./geometry";
-import { mulberry32 } from "./noise";
+import { hashZoneSeed, mulberry32 } from "./noise";
 import {
   EvaluatedDrawnWater,
   EvaluatedRiver,
@@ -1908,10 +1908,9 @@ export class ForestSceneEngine {
     const density = Math.max(0, Math.min(2, this.state.lilypadDensity ?? 1.0));
     if (density <= 0.001) return;
 
-    const placedPads: Array<{ x: number; z: number; r: number }> = [];
-
     const tryAddPad = (
       bucket: BiomeSceneBucket,
+      placedPads: Array<{ x: number; z: number; r: number }>,
       px: number,
       pz: number,
       waterY: number,
@@ -1962,13 +1961,19 @@ export class ForestSceneEngine {
       return true;
     };
 
-    // 1. Swamp Pools (auto & custom Click-Map pools)
-    this.evaluator.puddleSites.forEach((s, siteIdx) => {
+    // 1. Swamp Pools (auto & custom Click-Map pools) — seeded strictly by world coordinates
+    this.evaluator.puddleSites.forEach((s) => {
       const biome = this.evaluator.getDominantBiomeAt(s.x, s.z);
       if (!biome.hasLilypads) return;
       const bucket = this.getOrCreateBiomeBucket(biome.id);
+      const poolPads: Array<{ x: number; z: number; r: number }> = [];
       const rng = mulberry32(
-        this.state.seed + 4201 + siteIdx * 97 + Math.round(s.x * 13 + s.z * 7)
+        hashZoneSeed(
+          this.state.seed,
+          Math.round(s.x * 100),
+          Math.round(s.z * 100),
+          4201
+        )
       );
 
       const areaRadius = Math.max(0.9, s.halfSide * 0.82);
@@ -1988,6 +1993,7 @@ export class ForestSceneEngine {
         if (
           tryAddPad(
             bucket,
+            poolPads,
             s.x + Math.cos(ang) * rad,
             s.z + Math.sin(ang) * rad,
             s.waterY,
@@ -2001,14 +2007,23 @@ export class ForestSceneEngine {
     });
 
     // 2. Contoured Rivers (procedural & manual) wherever they flow through Swamp biomes
+    //    Seeded per river sample by world coordinates so extending rivers never shifts pads.
     this.evaluator.evaluatedRivers.forEach((river, rIdx) => {
-      const rng = mulberry32(this.state.seed + 6133 + rIdx * 149);
+      const riverPads: Array<{ x: number; z: number; r: number }> = [];
       const samples = river.samples;
       for (let i = 1; i < samples.length - 1; i++) {
         const s = samples[i];
         const biome = this.evaluator.getDominantBiomeAt(s.x, s.z);
         if (!biome.hasLilypads) continue;
         const bucket = this.getOrCreateBiomeBucket(biome.id);
+        const rng = mulberry32(
+          hashZoneSeed(
+            this.state.seed,
+            Math.round(s.x * 10),
+            Math.round(s.z * 10),
+            6133 + rIdx * 149
+          )
+        );
 
         const riverAttempts = 2 * density;
         const whole = Math.floor(riverAttempts);
@@ -2017,7 +2032,7 @@ export class ForestSceneEngine {
           const offset = (rng() - 0.5) * s.halfWidth * 1.5;
           const px = s.x + s.nx * offset;
           const pz = s.z + s.nz * offset;
-          tryAddPad(bucket, px, pz, s.waterY, rng, 0.38);
+          tryAddPad(bucket, riverPads, px, pz, s.waterY, rng, 0.38);
         }
       }
     });
@@ -2025,6 +2040,7 @@ export class ForestSceneEngine {
     // 3. Drawn Custom Lakes / Ponds wherever painted inside Swamp biomes (skip solid ice)
     this.evaluator.drawnWaters.forEach((water, wIdx) => {
       if (water.kind === "ice") return;
+      const waterPads: Array<{ x: number; z: number; r: number }> = [];
       const rng = mulberry32(this.state.seed + 7919 + wIdx * 131);
       water.circles.forEach((c) => {
         const biome = this.evaluator.getDominantBiomeAt(c.x, c.z);
@@ -2040,7 +2056,7 @@ export class ForestSceneEngine {
           const px = c.x + Math.cos(ang) * rad;
           const pz = c.z + Math.sin(ang) * rad;
           if (!this.evaluator.getDominantBiomeAt(px, pz).hasLilypads) continue;
-          if (tryAddPad(bucket, px, pz, water.waterY, rng, 0.44)) {
+          if (tryAddPad(bucket, waterPads, px, pz, water.waterY, rng, 0.44)) {
             placed++;
           }
         }
@@ -2109,64 +2125,72 @@ export class ForestSceneEngine {
     // 3. Populate Swamp floating Lilypads & Lotus Blossoms across pools, rivers, & drawn water
     this.populateSwampLilypadsAndLotus();
 
-    // 4. Place biome-authentic trees, cacti, and geological stones grouped strictly by LOCAL biome
-    //    (using an O(1) spatial hash grid so up to 8x8 = 64 zones generate smoothly)
+    // 4. Place biome-authentic trees, cacti, and geological stones grouped strictly by LOCAL biome.
+    //    Each zone uses its own isolated spatial hash grid and coordinate-hashed PRNGs per pass
+    //    so expanding or removing terrain zones never changes existing zones for the same seed.
     const spatialCell = 8;
-    const obstacleGrid = new Map<string, Array<{ x: number; z: number; r: number }>>();
-    const addObstacle = (x: number, z: number, r: number) => {
-      const cx = Math.floor(x / spatialCell);
-      const cz = Math.floor(z / spatialCell);
-      const k = `${cx},${cz}`;
-      const list = obstacleGrid.get(k);
-      if (list) list.push({ x, z, r });
-      else obstacleGrid.set(k, [{ x, z, r }]);
-    };
-    const hasObstacleWithin = (x: number, z: number, minPad: number, useOtherRadius: boolean): boolean => {
-      const cx = Math.floor(x / spatialCell);
-      const cz = Math.floor(z / spatialCell);
-      const spanCells = Math.ceil((minPad + 6) / spatialCell);
-      for (let dz = -spanCells; dz <= spanCells; dz++) {
-        for (let dx = -spanCells; dx <= spanCells; dx++) {
-          const cell = obstacleGrid.get(`${cx + dx},${cz + dz}`);
-          if (!cell) continue;
-          for (let i = 0; i < cell.length; i++) {
-            const other = cell[i];
-            const limit = useOtherRadius ? minPad + other.r : minPad;
-            if (Math.hypot(x - other.x, z - other.z) < limit) {
-              return true;
+    const halfZone = ZONE_SIZE * 0.5;
+
+    this.evaluator.activeZones.forEach((zone) => {
+      const zc = getZoneCenter(zone.gx, zone.gz);
+      const halfLimit = halfZone - 2.6;
+
+      const obstacleGrid = new Map<
+        string,
+        Array<{ x: number; z: number; r: number }>
+      >();
+      const addObstacle = (x: number, z: number, r: number) => {
+        const cx = Math.floor(x / spatialCell);
+        const cz = Math.floor(z / spatialCell);
+        const k = `${cx},${cz}`;
+        const list = obstacleGrid.get(k);
+        if (list) list.push({ x, z, r });
+        else obstacleGrid.set(k, [{ x, z, r }]);
+      };
+      const hasObstacleWithin = (
+        x: number,
+        z: number,
+        minPad: number,
+        useOtherRadius: boolean
+      ): boolean => {
+        const cx = Math.floor(x / spatialCell);
+        const cz = Math.floor(z / spatialCell);
+        const spanCells = Math.ceil((minPad + 6) / spatialCell);
+        for (let dz = -spanCells; dz <= spanCells; dz++) {
+          for (let dx = -spanCells; dx <= spanCells; dx++) {
+            const cell = obstacleGrid.get(`${cx + dx},${cz + dz}`);
+            if (!cell) continue;
+            for (let i = 0; i < cell.length; i++) {
+              const other = cell[i];
+              const limit = useOtherRadius ? minPad + other.r : minPad;
+              if (Math.hypot(x - other.x, z - other.z) < limit) {
+                return true;
+              }
             }
           }
         }
-      }
-      return false;
-    };
+        return false;
+      };
 
-    const zoneCount = this.evaluator.activeZones.length;
-    const perZoneBudgetScale =
-      zoneCount <= 1
-        ? 1.0
-        : zoneCount <= 4
-        ? 0.82
-        : zoneCount <= 16
-        ? 0.6
-        : zoneCount <= 36
-        ? 0.44
-        : 0.32;
+      // Local puddles overlapping this zone (puddles in neighboring zones stay > craterR + 4.8m away)
+      const zonePuddles = this.evaluator.puddleSites.filter(
+        (s) =>
+          Math.abs(s.x - zc.x) < halfZone + s.craterR + 2.5 &&
+          Math.abs(s.z - zc.z) < halfZone + s.craterR + 2.5
+      );
 
-    this.evaluator.activeZones.forEach((zone, zIdx) => {
-      const zc = getZoneCenter(zone.gx, zone.gz);
-      const halfLimit = ZONE_SIZE * 0.5 - 2.6;
-      const rng = mulberry32(
-        this.state.seed +
-          19 +
-          (zone.gx + 5) * 317 +
-          (zone.gz + 5) * 613 +
-          zIdx * 29
+      const treeRng = mulberry32(
+        hashZoneSeed(this.state.seed, zone.gx, zone.gz, 19)
+      );
+      const cactusRng = mulberry32(
+        hashZoneSeed(this.state.seed, zone.gx, zone.gz, 1013)
+      );
+      const rockRng = mulberry32(
+        hashZoneSeed(this.state.seed, zone.gx, zone.gz, 2027)
       );
 
       const zoneBaseBiome = BIOME_PRESETS[zone.biome];
-      const baseTrees =
-        (12 + (this.state.density / 100) * 62) * perZoneBudgetScale;
+      const baseTrees = 12 + (this.state.density / 100) * 62;
       const targetTrees = Math.max(
         1,
         Math.round(baseTrees * Math.max(0.18, zoneBaseBiome.densityMult))
@@ -2180,8 +2204,8 @@ export class ForestSceneEngine {
         attempt < maxAttempts && zonePlaced < targetTrees;
         attempt++
       ) {
-        const x = zc.x + (rng() - 0.5) * halfLimit * 2;
-        const z = zc.z + (rng() - 0.5) * halfLimit * 2;
+        const x = zc.x + (treeRng() - 0.5) * halfLimit * 2;
+        const z = zc.z + (treeRng() - 0.5) * halfLimit * 2;
 
         if (this.evaluator.isObjectRemoved("tree", x, z)) continue;
         if (this.evaluator.isInsideLandformCrater(x, z, 1.5)) continue;
@@ -2193,8 +2217,8 @@ export class ForestSceneEngine {
         if (distPath < this.state.pathWidth * 0.5 + 1.75) continue;
 
         let nearPuddle = false;
-        for (let i = 0; i < this.evaluator.puddleSites.length; i++) {
-          const s = this.evaluator.puddleSites[i];
+        for (let i = 0; i < zonePuddles.length; i++) {
+          const s = zonePuddles[i];
           if (Math.hypot(x - s.x, z - s.z) < s.craterR + 2.0) {
             nearPuddle = true;
             break;
@@ -2204,7 +2228,7 @@ export class ForestSceneEngine {
 
         // Evaluate actual local biome (includes transformed Drawn Biome Regions!)
         const localBiome = this.evaluator.getDominantBiomeAt(x, z);
-        if (localBiome.densityMult < 0.9 && rng() > localBiome.densityMult) {
+        if (localBiome.densityMult < 0.9 && treeRng() > localBiome.densityMult) {
           continue;
         }
 
@@ -2216,17 +2240,17 @@ export class ForestSceneEngine {
             localBiome.pineRatioBias + (this.state.pineRatio - 0.5) * 0.52
           )
         );
-        const isPine = rng() < effectivePineRatio;
-        const baseScale = 0.76 + rng() * 0.58;
+        const isPine = treeRng() < effectivePineRatio;
+        const baseScale = 0.76 + treeRng() * 0.58;
         const sx =
           baseScale *
-          (0.92 + rng() * 0.16) *
+          (0.92 + treeRng() * 0.16) *
           this.state.canopySpread *
           localBiome.spreadMult;
-        const sy = baseScale * (0.94 + rng() * 0.14) * localBiome.heightMult;
+        const sy = baseScale * (0.94 + treeRng() * 0.14) * localBiome.heightMult;
         const sz =
           baseScale *
-          (0.92 + rng() * 0.16) *
+          (0.92 + treeRng() * 0.16) *
           this.state.canopySpread *
           localBiome.spreadMult;
         const canopyR =
@@ -2237,31 +2261,31 @@ export class ForestSceneEngine {
         zonePlaced++;
 
         const y = this.evaluator.getTerrainHeight(x, z) - 0.08;
-        const rotY = rng() * Math.PI * 2;
+        const rotY = treeRng() * Math.PI * 2;
         const leanMult =
           localBiome.id === "swamp" ||
           localBiome.id === "volcanic" ||
           localBiome.id === "muddy"
             ? 1.85
             : 1.0;
-        const leanX = (rng() - 0.5) * 0.045 * leanMult;
-        const leanZ = (rng() - 0.5) * 0.045 * leanMult;
-        const phase = rng() * Math.PI * 2;
+        const leanX = (treeRng() - 0.5) * 0.045 * leanMult;
+        const leanZ = (treeRng() - 0.5) * 0.045 * leanMult;
+        const phase = treeRng() * Math.PI * 2;
 
         const tintPalette = isPine
           ? localBiome.pineFoliageTints
           : localBiome.broadFoliageTints;
         const foliageColor = new THREE.Color(
-          tintPalette[Math.floor(rng() * tintPalette.length)]
+          tintPalette[Math.floor(treeRng() * tintPalette.length)]
         );
         foliageColor.offsetHSL(
-          (rng() - 0.5) * 0.02,
-          (rng() - 0.5) * (localBiome.snowFoliage ? 0.02 : 0.06),
-          (rng() - 0.5) * (localBiome.snowFoliage ? 0.03 : 0.07)
+          (treeRng() - 0.5) * 0.02,
+          (treeRng() - 0.5) * (localBiome.snowFoliage ? 0.02 : 0.06),
+          (treeRng() - 0.5) * (localBiome.snowFoliage ? 0.03 : 0.07)
         );
 
         const barkColor = new THREE.Color(localBiome.barkTint);
-        barkColor.offsetHSL(0, 0, (rng() - 0.5) * 0.07);
+        barkColor.offsetHSL(0, 0, (treeRng() - 0.5) * 0.07);
 
         const bucket = this.getOrCreateBiomeBucket(localBiome.id);
         const rec: TreeRecord = {
@@ -2282,14 +2306,21 @@ export class ForestSceneEngine {
         else bucket.broads.push(rec);
       }
 
-      // 4b. Cacti (in Desert/Canyon zones OR inside Drawn Desert/Canyon Biome Regions!)
+      // 4b. Cacti (in Desert/Canyon zones OR inside Drawn Desert/Canyon Biome Regions overlapping this zone!)
       const hasAnyCactusBiome =
         zoneBaseBiome.hasCacti ||
-        this.evaluator.biomeRegions.some((r) => r.biome.hasCacti);
+        this.evaluator.biomeRegions.some(
+          (r) =>
+            r.biome.hasCacti &&
+            r.maxX >= zc.x - halfZone &&
+            r.minX <= zc.x + halfZone &&
+            r.maxZ >= zc.z - halfZone &&
+            r.minZ <= zc.z + halfZone
+        );
       if (hasAnyCactusBiome) {
         const targetCacti = Math.max(
           2,
-          Math.round((12 + (this.state.density / 100) * 26) * perZoneBudgetScale)
+          Math.round(12 + (this.state.density / 100) * 26)
         );
         let placedCacti = 0;
         for (
@@ -2297,13 +2328,13 @@ export class ForestSceneEngine {
           attempt < targetCacti * 24 && placedCacti < targetCacti;
           attempt++
         ) {
-          const x = zc.x + (rng() - 0.5) * (halfLimit - 1.0) * 2;
-          const z = zc.z + (rng() - 0.5) * (halfLimit - 1.0) * 2;
+          const x = zc.x + (cactusRng() - 0.5) * (halfLimit - 1.0) * 2;
+          const z = zc.z + (cactusRng() - 0.5) * (halfLimit - 1.0) * 2;
 
           if (this.evaluator.isObjectRemoved("tree", x, z)) continue;
           if (this.evaluator.isInsideLandformCrater(x, z, 1.4)) continue;
           const localBiome = this.evaluator.getDominantBiomeAt(x, z);
-          if (!localBiome.hasCacti || rng() > localBiome.cactusDensity) {
+          if (!localBiome.hasCacti || cactusRng() > localBiome.cactusDensity) {
             continue;
           }
 
@@ -2316,8 +2347,8 @@ export class ForestSceneEngine {
           if (distPath < this.state.pathWidth * 0.5 + 1.4) continue;
 
           let nearPool = false;
-          for (let i = 0; i < this.evaluator.puddleSites.length; i++) {
-            const s = this.evaluator.puddleSites[i];
+          for (let i = 0; i < zonePuddles.length; i++) {
+            const s = zonePuddles[i];
             if (Math.hypot(x - s.x, z - s.z) < s.craterR + 1.5) {
               nearPool = true;
               break;
@@ -2327,15 +2358,15 @@ export class ForestSceneEngine {
 
           if (hasObstacleWithin(x, z, 1.45, true)) continue;
 
-          const cScale = 0.72 + rng() * 0.78;
+          const cScale = 0.72 + cactusRng() * 0.78;
           addObstacle(x, z, 1.15 * cScale);
           placedCacti++;
 
           const cactusColor = new THREE.Color(0x558442);
           cactusColor.offsetHSL(
-            (rng() - 0.5) * 0.04,
-            (rng() - 0.5) * 0.08,
-            (rng() - 0.5) * 0.09
+            (cactusRng() - 0.5) * 0.04,
+            (cactusRng() - 0.5) * 0.08,
+            (cactusRng() - 0.5) * 0.09
           );
 
           const bucket = this.getOrCreateBiomeBucket(localBiome.id);
@@ -2343,12 +2374,12 @@ export class ForestSceneEngine {
             x,
             y: this.evaluator.getTerrainHeight(x, z) - 0.06,
             z,
-            sx: cScale * (0.88 + rng() * 0.24),
-            sy: cScale * (0.85 + rng() * 0.38),
-            sz: cScale * (0.88 + rng() * 0.24),
-            rotY: rng() * Math.PI * 2,
-            leanX: (rng() - 0.5) * 0.06,
-            leanZ: (rng() - 0.5) * 0.06,
+            sx: cScale * (0.88 + cactusRng() * 0.24),
+            sy: cScale * (0.85 + cactusRng() * 0.38),
+            sz: cScale * (0.88 + cactusRng() * 0.24),
+            rotY: cactusRng() * Math.PI * 2,
+            leanX: (cactusRng() - 0.5) * 0.06,
+            leanZ: (cactusRng() - 0.5) * 0.06,
             color: cactusColor,
           });
         }
@@ -2359,8 +2390,7 @@ export class ForestSceneEngine {
         2,
         Math.round(
           (9 + (this.state.density / 100) * 18) *
-            Math.max(0.75, zoneBaseBiome.rockMult) *
-            perZoneBudgetScale
+            Math.max(0.75, zoneBaseBiome.rockMult)
         )
       );
       let zoneRocks = 0;
@@ -2369,16 +2399,16 @@ export class ForestSceneEngine {
         attempt < targetRocks * 16 && zoneRocks < targetRocks;
         attempt++
       ) {
-        const x = zc.x + (rng() - 0.5) * (halfLimit - 1.2) * 2;
-        const z = zc.z + (rng() - 0.5) * (halfLimit - 1.2) * 2;
+        const x = zc.x + (rockRng() - 0.5) * (halfLimit - 1.2) * 2;
+        const z = zc.z + (rockRng() - 0.5) * (halfLimit - 1.2) * 2;
 
         if (this.evaluator.isObjectRemoved("stone", x, z)) continue;
         if (this.evaluator.isInRiver(x, z, 0.9)) continue;
         if (this.evaluator.isInDrawnWater(x, z, 0.9)) continue;
 
         let tooClose = false;
-        for (let i = 0; i < this.evaluator.puddleSites.length; i++) {
-          const s = this.evaluator.puddleSites[i];
+        for (let i = 0; i < zonePuddles.length; i++) {
+          const s = zonePuddles[i];
           if (Math.hypot(x - s.x, z - s.z) < s.craterR + 1.1) {
             tooClose = true;
             break;
@@ -2391,7 +2421,7 @@ export class ForestSceneEngine {
         if (pathMask > 0.62) continue;
 
         const localBiome = this.evaluator.getDominantBiomeAt(x, z);
-        const stoneType = pickBiomeStoneType(localBiome, rng());
+        const stoneType = pickBiomeStoneType(localBiome, rockRng());
 
         const isTall =
           stoneType === "basalt" ||
@@ -2405,7 +2435,9 @@ export class ForestSceneEngine {
             : localBiome.id === "swamp" || localBiome.id === "muddy"
             ? 0.88
             : 1.0;
-        const rScale = (isTall ? 0.72 + rng() * 1.05 : 0.48 + rng() * 1.1) * biomeSizeBoost;
+        const rScale =
+          (isTall ? 0.72 + rockRng() * 1.05 : 0.48 + rockRng() * 1.1) *
+          biomeSizeBoost;
         const rockColor = new THREE.Color(
           stoneType === "sandstone" ||
             stoneType === "slate" ||
@@ -2414,7 +2446,11 @@ export class ForestSceneEngine {
             ? 0xffffff
             : localBiome.rockTint
         );
-        rockColor.offsetHSL(0, (rng() - 0.5) * 0.04, (rng() - 0.5) * 0.08);
+        rockColor.offsetHSL(
+          0,
+          (rockRng() - 0.5) * 0.04,
+          (rockRng() - 0.5) * 0.08
+        );
 
         const bucket = this.getOrCreateBiomeBucket(localBiome.id);
         bucket.stoneRecords[stoneType].push({
@@ -2425,20 +2461,24 @@ export class ForestSceneEngine {
           z,
           sx:
             rScale *
-            (stoneType === "sandstone" ? 1.08 + rng() * 0.35 : isTall ? 0.85 + rng() * 0.32 : 0.85 + rng() * 0.45),
+            (stoneType === "sandstone"
+              ? 1.08 + rockRng() * 0.35
+              : isTall
+              ? 0.85 + rockRng() * 0.32
+              : 0.85 + rockRng() * 0.45),
           sy:
             rScale *
             (stoneType === "slate"
               ? localBiome.id === "swamp" || localBiome.id === "muddy"
-                ? 0.46 + rng() * 0.24
-                : 0.55 + rng() * 0.3
+                ? 0.46 + rockRng() * 0.24
+                : 0.55 + rockRng() * 0.3
               : isTall
-              ? 0.95 + rng() * 0.6
-              : 0.65 + rng() * 0.35),
-          sz: rScale * (isTall ? 0.85 + rng() * 0.32 : 0.85 + rng() * 0.45),
-          rotY: rng() * Math.PI * 2,
-          rotX: isTall ? (rng() - 0.5) * 0.08 : (rng() - 0.5) * 0.22,
-          rotZ: isTall ? (rng() - 0.5) * 0.08 : (rng() - 0.5) * 0.22,
+              ? 0.95 + rockRng() * 0.6
+              : 0.65 + rockRng() * 0.35),
+          sz: rScale * (isTall ? 0.85 + rockRng() * 0.32 : 0.85 + rockRng() * 0.45),
+          rotY: rockRng() * Math.PI * 2,
+          rotX: isTall ? (rockRng() - 0.5) * 0.08 : (rockRng() - 0.5) * 0.22,
+          rotZ: isTall ? (rockRng() - 0.5) * 0.08 : (rockRng() - 0.5) * 0.22,
           color: rockColor,
         });
         zoneRocks++;

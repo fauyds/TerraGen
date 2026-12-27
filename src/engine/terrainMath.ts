@@ -21,7 +21,13 @@ import {
   ZoneGridCoord,
   ZoneKey,
 } from "../types/world";
-import { fbm2D, mulberry32, ridgedFbm2D, smoothstep } from "./noise";
+import {
+  fbm2D,
+  hashZoneSeed,
+  mulberry32,
+  ridgedFbm2D,
+  smoothstep,
+} from "./noise";
 
 export interface PathPuddleDeflection {
   sAlong: number;
@@ -259,6 +265,218 @@ export function smoothPolyline(
   return resampled;
 }
 
+/**
+ * Generates realistic multi-tiered procedural mountain ranges across one or more
+ * selected chunks. Orthogonally adjacent selected chunks are bridged with saddle
+ * ridges across their shared borders so multi-chunk selections form one unified range.
+ */
+export function generateMountainsForZones(
+  zones: ZoneConfig[],
+  seed: number,
+  options: {
+    height: number;
+    roughness: number;
+    variant?: number;
+  }
+): LandformFeature[] {
+  if (!zones || zones.length === 0) return [];
+
+  const variant = options.variant ?? 0;
+  const baseHeight = Math.max(4, Math.min(36, options.height));
+  const roughness = Math.max(0.1, Math.min(1, options.roughness));
+
+  // Canonical sort & group selected zones into 4-connected components
+  const sorted = [...zones].sort((a, b) => a.gz - b.gz || a.gx - b.gx);
+  const byKey = new Map<string, ZoneConfig>();
+  for (let i = 0; i < sorted.length; i++) {
+    const z = sorted[i];
+    byKey.set(makeZoneKey(z.gx, z.gz), z);
+  }
+
+  const visited = new Set<string>();
+  const components: ZoneConfig[][] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const start = sorted[i];
+    const startKey = makeZoneKey(start.gx, start.gz);
+    if (visited.has(startKey)) continue;
+    const comp: ZoneConfig[] = [];
+    const queue: ZoneConfig[] = [start];
+    visited.add(startKey);
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      comp.push(cur);
+      const dirs: Array<[number, number]> = [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ];
+      for (let d = 0; d < dirs.length; d++) {
+        const nk = `${cur.gx + dirs[d][0]},${cur.gz + dirs[d][1]}`;
+        if (!visited.has(nk) && byKey.has(nk)) {
+          visited.add(nk);
+          queue.push(byKey.get(nk)!);
+        }
+      }
+    }
+    components.push(comp);
+  }
+
+  const halfZone = ZONE_SIZE * 0.5;
+  const out: LandformFeature[] = [];
+  const ts = Date.now();
+
+  components.forEach((comp, compIdx) => {
+    const compKeys = new Set<string>(
+      comp.map((z) => makeZoneKey(z.gx, z.gz))
+    );
+    const anchor = comp[0];
+    const rng = mulberry32(
+      hashZoneSeed(
+        seed,
+        anchor.gx,
+        anchor.gz,
+        9403 + variant * 197 + compIdx * 41 + comp.length * 17
+      )
+    );
+
+    const summitCircles: BrushCircle[] = [];
+    const ridgeCircles: BrushCircle[] = [];
+    const foothillCircles: BrushCircle[] = [];
+
+    const chunkMainPeaks = new Map<string, { x: number; z: number }>();
+
+    // 1. Place primary summits, mid ridges, and foothills inside each selected chunk
+    for (let i = 0; i < comp.length; i++) {
+      const z = comp[i];
+      const zc = getZoneCenter(z.gx, z.gz);
+      const zKey = makeZoneKey(z.gx, z.gz);
+
+      // Main alpine peak near interior of chunk
+      const mx = zc.x + (rng() - 0.5) * 20;
+      const mz = zc.z + (rng() - 0.5) * 20;
+      const mr = 12.5 + rng() * 6.5;
+      summitCircles.push({ x: mx, z: mz, radius: mr });
+      chunkMainPeaks.set(zKey, { x: mx, z: mz });
+
+      // Secondary summit or twin peak in this chunk
+      const ang2 = rng() * Math.PI * 2;
+      const dist2 = 12 + rng() * 9;
+      const sx = Math.max(
+        zc.x - halfZone + 11,
+        Math.min(zc.x + halfZone - 11, mx + Math.cos(ang2) * dist2)
+      );
+      const sz = Math.max(
+        zc.z - halfZone + 11,
+        Math.min(zc.z + halfZone - 11, mz + Math.sin(ang2) * dist2)
+      );
+      if (rng() < 0.72) {
+        summitCircles.push({ x: sx, z: sz, radius: 10.5 + rng() * 5.0 });
+      } else {
+        ridgeCircles.push({ x: sx, z: sz, radius: 11.5 + rng() * 5.0 });
+      }
+
+      // 2-3 flanking ridge spurs & rocky foothill aprons
+      const spurCount = 2 + (rng() < 0.55 ? 1 : 0);
+      for (let s = 0; s < spurCount; s++) {
+        const sa = ang2 + Math.PI * 0.65 + s * 1.9 + (rng() - 0.5) * 0.6;
+        const sd = 10 + rng() * 11;
+        const fx = Math.max(
+          zc.x - halfZone + 9,
+          Math.min(zc.x + halfZone - 9, mx + Math.cos(sa) * sd)
+        );
+        const fz = Math.max(
+          zc.z - halfZone + 9,
+          Math.min(zc.z + halfZone - 9, mz + Math.sin(sa) * sd)
+        );
+        if (s === 0) {
+          ridgeCircles.push({ x: fx, z: fz, radius: 11.0 + rng() * 5.5 });
+        } else {
+          foothillCircles.push({ x: fx, z: fz, radius: 13.5 + rng() * 6.5 });
+        }
+      }
+    }
+
+    // 2. Bridge orthogonally adjacent selected chunks with continuous ridge saddles
+    //    so multi-selected chunks merge into one unified mountain range.
+    for (let i = 0; i < comp.length; i++) {
+      const z = comp[i];
+      const zKey = makeZoneKey(z.gx, z.gz);
+      const pA = chunkMainPeaks.get(zKey);
+      if (!pA) continue;
+
+      const neighborOffsets: Array<[number, number]> = [
+        [1, 0],
+        [0, 1],
+      ];
+      for (let d = 0; d < neighborOffsets.length; d++) {
+        const nk = `${z.gx + neighborOffsets[d][0]},${z.gz + neighborOffsets[d][1]}`;
+        if (!compKeys.has(nk)) continue;
+        const pB = chunkMainPeaks.get(nk);
+        if (!pB) continue;
+
+        const steps = 3;
+        for (let st = 1; st <= steps; st++) {
+          const u = st / (steps + 1);
+          const jitter = (rng() - 0.5) * 7.5;
+          const dx = pB.x - pA.x;
+          const dz = pB.z - pA.z;
+          const len = Math.hypot(dx, dz) || 1;
+          const bx = pA.x + dx * u + (-dz / len) * jitter;
+          const bz = pA.z + dz * u + (dx / len) * jitter;
+          const br = 12.0 + rng() * 5.5;
+          if (st === 2 && rng() < 0.6) {
+            summitCircles.push({ x: bx, z: bz, radius: br * 0.92 });
+          } else {
+            ridgeCircles.push({ x: bx, z: bz, radius: br });
+          }
+          foothillCircles.push({
+            x: bx + (rng() - 0.5) * 6,
+            z: bz + (rng() - 0.5) * 6,
+            radius: br * 1.22,
+          });
+        }
+      }
+    }
+
+    if (foothillCircles.length > 0) {
+      out.push({
+        id: `gen_mtn_${ts}_${variant}_${compIdx}_base`,
+        kind: "mountain",
+        height: Math.max(3.5, baseHeight * 0.46),
+        craterDepth: 0,
+        roughness: Math.max(0.15, roughness * 0.8),
+        fillLevel: 0,
+        circles: foothillCircles,
+      });
+    }
+    if (ridgeCircles.length > 0) {
+      out.push({
+        id: `gen_mtn_${ts}_${variant}_${compIdx}_ridge`,
+        kind: "mountain",
+        height: Math.max(5.0, baseHeight * 0.74),
+        craterDepth: 0,
+        roughness: Math.max(0.2, roughness * 0.92),
+        fillLevel: 0,
+        circles: ridgeCircles,
+      });
+    }
+    if (summitCircles.length > 0) {
+      out.push({
+        id: `gen_mtn_${ts}_${variant}_${compIdx}_summit`,
+        kind: "mountain",
+        height: baseHeight,
+        craterDepth: 0,
+        roughness,
+        fillLevel: 0,
+        circles: summitCircles,
+      });
+    }
+  });
+
+  return out;
+}
+
 export interface LandformCraterPool {
   x: number;
   z: number;
@@ -319,7 +537,9 @@ export class TerrainEvaluator {
 
   constructor(state: WorldState) {
     this.state = state;
-    this.activeZones = Object.values(state.zones);
+    this.activeZones = Object.values(state.zones).sort(
+      (a, b) => a.gz - b.gz || a.gx - b.gx
+    );
     this.hasCustomZoneTerrain = this.activeZones.some(
       (z) => z.terrainRelief !== undefined || z.groundDetail !== undefined
     );
@@ -652,12 +872,11 @@ export class TerrainEvaluator {
       relief *
       (0.75 + 0.25 * reliefMult);
 
-    const distCenter = Math.hypot(
-      x - this.bounds.centerX,
-      z - this.bounds.centerZ
-    );
+    // Anchor radial clearing/bowl to fixed world origin (0,0) with a soft cap
+    // so expanding terrain zones never shifts existing terrain elevations.
+    const distCenter = Math.hypot(x, z);
     const bowl =
-      Math.max(0, (distCenter - 18) * 0.018) *
+      Math.min(0.65, Math.max(0, (distCenter - 18) * 0.018)) *
       relief *
       Math.min(1.2, reliefMult);
 
@@ -691,13 +910,14 @@ export class TerrainEvaluator {
       return;
     }
 
-    const maxSpan = Math.max(this.bounds.width, this.bounds.depth);
-    const cell = maxSpan > 320 ? 2.5 : maxSpan > 192 ? 2.0 : 1.5;
+    // Fixed world-aligned cell size (exact divisor of ZONE_SIZE = 64 -> 40 cells/zone)
+    // so sculpt interpolation never shifts when zones are added or removed.
+    const cell = 1.6;
     this.sculptCellSize = cell;
     this.sculptOriginX = this.bounds.minX;
     this.sculptOriginZ = this.bounds.minZ;
-    const nx = Math.ceil(this.bounds.width / cell) + 1;
-    const nz = Math.ceil(this.bounds.depth / cell) + 1;
+    const nx = Math.round(this.bounds.width / cell) + 1;
+    const nz = Math.round(this.bounds.depth / cell) + 1;
     this.sculptNx = nx;
     this.sculptNz = nz;
 
@@ -1262,10 +1482,12 @@ export class TerrainEvaluator {
     rawPoints: BrushPoint[],
     width: number,
     depth: number,
-    isManual: boolean
+    isManual: boolean,
+    trimEnds = 0
   ): EvaluatedRiver | null {
-    const pts = smoothPolyline(rawPoints, 2, 1.5);
-    if (pts.length < 3) return null;
+    const pts = isManual ? smoothPolyline(rawPoints, 2, 1.5) : rawPoints;
+    const safeTrim = isManual ? 0 : Math.max(0, trimEnds);
+    if (pts.length - safeTrim * 2 < 3) return null;
 
     const halfWidth = Math.max(0.8, width * 0.5);
     const n = pts.length;
@@ -1308,7 +1530,7 @@ export class TerrainEvaluator {
     }
 
     // Smooth bank elevation along spine (3 passes) so slopes flow naturally without jagged spikes
-    let smoothBanks = Float64Array.from(rawBanks);
+    const smoothBanks = Float64Array.from(rawBanks);
     const tmp = new Float64Array(n);
     for (let pass = 0; pass < 3; pass++) {
       for (let i = 0; i < n; i++) {
@@ -1325,7 +1547,25 @@ export class TerrainEvaluator {
       smoothBanks.set(tmp);
     }
 
-    const totalLen = Math.max(1, accumLen);
+    const startIdx = safeTrim;
+    const endIdx = n - 1 - safeTrim;
+    const totalLen = Math.max(1, arcLens[endIdx] - arcLens[startIdx]);
+
+    // For procedural rivers, anchor arcLen & dominantBiome to the point closest to world origin (0,0)
+    // so UV phase and material selection stay identical when zones expand.
+    let originRefIdx = Math.floor((startIdx + endIdx) * 0.5);
+    if (!isManual) {
+      let bestOriginDistSq = Infinity;
+      for (let i = startIdx; i <= endIdx; i++) {
+        const dSq = pts[i].x * pts[i].x + pts[i].z * pts[i].z;
+        if (dSq < bestOriginDistSq) {
+          bestOriginDistSq = dSq;
+          originRefIdx = i;
+        }
+      }
+    }
+    const arcAnchor = isManual ? arcLens[startIdx] : arcLens[originRefIdx];
+
     const samples: RiverSpineSample[] = [];
     let minX = Infinity;
     let maxX = -Infinity;
@@ -1333,7 +1573,7 @@ export class TerrainEvaluator {
     let maxZ = -Infinity;
     const pad = halfWidth * 2.2 + 2.5;
 
-    for (let i = 0; i < n; i++) {
+    for (let i = startIdx; i <= endIdx; i++) {
       const p = pts[i];
       const bankY = smoothBanks[i];
       const waterOffset = Math.min(0.24, Math.max(0.11, depth * 0.32));
@@ -1343,8 +1583,8 @@ export class TerrainEvaluator {
       // Smoothly taper carve depth near open ends of manual rivers
       let endFade = 1.0;
       if (isManual) {
-        const dStart = arcLens[i];
-        const dEnd = totalLen - arcLens[i];
+        const dStart = arcLens[i] - arcLens[startIdx];
+        const dEnd = arcLens[endIdx] - arcLens[i];
         const fadeLen = Math.min(3.5, totalLen * 0.18);
         endFade =
           smoothstep(Math.min(1, dStart / Math.max(0.5, fadeLen))) *
@@ -1356,7 +1596,7 @@ export class TerrainEvaluator {
         z: p.z,
         nx: normalsX[i],
         nz: normalsZ[i],
-        arcLen: arcLens[i],
+        arcLen: arcLens[i] - arcAnchor,
         halfWidth,
         bankY,
         bedY,
@@ -1370,8 +1610,8 @@ export class TerrainEvaluator {
       if (p.z + pad > maxZ) maxZ = p.z + pad;
     }
 
-    const mid = samples[Math.floor(samples.length * 0.5)];
-    const dominantBiome = this.getDominantBiomeAt(mid.x, mid.z).id;
+    const refPt = pts[originRefIdx];
+    const dominantBiome = this.getDominantBiomeAt(refPt.x, refPt.z).id;
 
     return {
       id,
@@ -1502,17 +1742,20 @@ export class TerrainEvaluator {
     const rng = mulberry32(this.state.seed + 8819);
 
     // 1. Auto-generated procedural rivers flow in strictly separated parallel
-    //    corridors along a shared dominant axis so they never cross or merge.
+    //    corridors anchored to fixed world coordinates around origin (0,0) so
+    //    expanding terrain zones continues the exact same rivers without shifting.
     const alongZ = this.state.seed % 2 === 0;
-    const span = alongZ ? this.bounds.depth : this.bounds.width;
-    const perpMin = alongZ ? this.bounds.minX : this.bounds.minZ;
-    const perpMax = alongZ ? this.bounds.maxX : this.bounds.maxZ;
     const alongMin = alongZ ? this.bounds.minZ : this.bounds.minX;
+    const alongMax = alongZ ? this.bounds.maxZ : this.bounds.maxX;
+
+    // Fixed reference corridor span (matches the home 1x1 zone [-32, +32])
+    const refPerpMin = -ZONE_SIZE * 0.5;
+    const refPerpMax = ZONE_SIZE * 0.5;
 
     const maxHalfW = Math.max(0.8, this.state.riverWidth * 0.5);
     const edgeMargin = Math.max(4.5, maxHalfW * 1.26 + 1.5);
-    const usableMin = perpMin + edgeMargin;
-    const usableMax = perpMax - edgeMargin;
+    const usableMin = refPerpMin + edgeMargin;
+    const usableMax = refPerpMax - edgeMargin;
     const usableSpan = Math.max(6.0, usableMax - usableMin);
 
     // Keep full ribbon width + dry land ridge between adjacent lane borders
@@ -1538,6 +1781,13 @@ export class TerrainEvaluator {
       laneOrder[j] = tmp;
     }
 
+    // Exact 2.0m odd-integer lattice along flow axis + 6 padded samples per end
+    // so bank smoothing never drifts near old borders when extending zones.
+    const step = 2;
+    const padSamples = 6;
+    const coreStart = alongMin + 1;
+    const coreEnd = alongMax - 1;
+
     for (let i = 0; i < procCount; i++) {
       const laneIdx = laneOrder[i];
       const laneMin = usableMin + laneIdx * (laneWidth + laneGap);
@@ -1546,8 +1796,6 @@ export class TerrainEvaluator {
       const laneHalf = Math.max(0.8, (laneMax - laneMin) * 0.48);
 
       const riverWidth = this.state.riverWidth * (i === 0 ? 1.0 : 0.85);
-      const thisHalfW = Math.max(0.8, riverWidth * 0.5);
-      const steps = Math.max(24, Math.round(span / 2.2));
       const baseOffset = (rng() - 0.5) * laneHalf * 0.35;
       const slope = (rng() - 0.5) * 0.14;
       const f1 = 0.048 + rng() * 0.022;
@@ -1557,19 +1805,21 @@ export class TerrainEvaluator {
       const a2 = Math.min(laneHalf * 0.38, 3.0 + rng() * 2.4);
       const p2 = rng() * Math.PI * 2;
 
-      const rawPts: BrushPoint[] = [];
-      const edgePad = 1.0;
-      const alongCenter = alongZ ? this.bounds.centerZ : this.bounds.centerX;
+      if (this.state.removedAutoRivers?.includes(i)) {
+        continue;
+      }
 
-      for (let s = 0; s <= steps; s++) {
-        const u = s / steps;
-        const along = alongMin + edgePad + u * (span - edgePad * 2);
-        const localAlong = along - alongCenter;
+      const rawPts: BrushPoint[] = [];
+      for (
+        let along = coreStart - padSamples * step;
+        along <= coreEnd + padSamples * step;
+        along += step
+      ) {
         const rawWave =
           baseOffset +
-          slope * localAlong +
-          Math.sin(localAlong * f1 + p1) * a1 +
-          Math.cos(localAlong * f2 + p2) * a2;
+          slope * along +
+          Math.sin(along * f1 + p1) * a1 +
+          Math.cos(along * f2 + p2) * a2;
         // Softly compress waves inside this river's dedicated lane so curves
         // remain organic and never clip into a neighboring river corridor.
         const wave = Math.tanh(rawWave / laneHalf) * laneHalf;
@@ -1582,22 +1832,13 @@ export class TerrainEvaluator {
         }
       }
 
-      if (this.state.removedAutoRivers?.includes(i)) {
-        continue;
-      }
-
-      const separatedPts = this.separatePointsFromRivers(
-        rawPts,
-        thisHalfW,
-        rivers,
-        2.8
-      );
       const ev = this.evaluateRiverFromPolyline(
         `proc_river_${i}`,
-        separatedPts,
+        rawPts,
         riverWidth,
         this.state.riverDepth,
-        false
+        false,
+        padSamples
       );
       if (ev) rivers.push(ev);
     }
@@ -1814,18 +2055,14 @@ export class TerrainEvaluator {
     });
 
     if (this.state.puddleMode !== "custom") {
-      this.activeZones.forEach((zone, zIdx) => {
+      this.activeZones.forEach((zone) => {
         const zoneCoverage = zone.mudCoverage ?? this.state.mudCoverage;
         if (zoneCoverage <= 0.01) return;
 
         const biome = BIOME_PRESETS[zone.biome];
         const zc = getZoneCenter(zone.gx, zone.gz);
         const rng = mulberry32(
-          this.state.seed +
-            511 +
-            (zone.gx + 2) * 193 +
-            (zone.gz + 2) * 389 +
-            zIdx * 17
+          hashZoneSeed(this.state.seed, zone.gx, zone.gz, 511)
         );
         const baseTarget = zoneCoverage * 5.2 * biome.puddleMult;
         const targetCount = Math.max(
@@ -1869,17 +2106,18 @@ export class TerrainEvaluator {
     const count = Math.max(0, Math.min(5, Math.round(this.state.pathCount)));
     const rng = mulberry32(this.state.seed + 271);
     const sideSign = rng() < 0.5 ? -1 : 1;
-    const spanScale = Math.max(1, this.bounds.width / ZONE_SIZE);
 
     for (let i = 0; i < count; i++) {
       const phase1 = rng() * Math.PI * 2;
       const phase2 = rng() * Math.PI * 2;
       let def: PathDefinition;
+      // Anchor all procedural roads to fixed world origin (0,0) so expanding
+      // terrain zones extends the exact same paths seamlessly without shifting.
       if (i === 0) {
         def = {
           id: `auto_path_${i}`,
           axis: "z",
-          offset: this.bounds.centerX + (rng() - 0.5) * 6.0,
+          offset: (rng() - 0.5) * 6.0,
           slope: (rng() - 0.5) * 0.24,
           freq1: 0.056 + rng() * 0.014,
           amp1: 5.8 + rng() * 2.4,
@@ -1895,7 +2133,7 @@ export class TerrainEvaluator {
         def = {
           id: `auto_path_${i}`,
           axis: "x",
-          offset: this.bounds.centerZ + (rng() - 0.5) * 8.0,
+          offset: (rng() - 0.5) * 8.0,
           slope: (rng() - 0.5) * 0.26,
           freq1: 0.054 + rng() * 0.015,
           amp1: 5.2 + rng() * 2.4,
@@ -1911,9 +2149,7 @@ export class TerrainEvaluator {
         def = {
           id: `auto_path_${i}`,
           axis: "z",
-          offset:
-            this.bounds.centerX +
-            sideSign * (14.5 * spanScale + rng() * 7.5),
+          offset: sideSign * (14.5 + rng() * 7.5),
           slope: (rng() - 0.5) * 0.28,
           freq1: 0.052 + rng() * 0.016,
           amp1: 4.4 + rng() * 2.2,
@@ -1929,9 +2165,7 @@ export class TerrainEvaluator {
         def = {
           id: `auto_path_${i}`,
           axis: "x",
-          offset:
-            this.bounds.centerZ +
-            (rng() < 0.5 ? -1 : 1) * (14.5 * spanScale + rng() * 7.5),
+          offset: (rng() < 0.5 ? -1 : 1) * (14.5 + rng() * 7.5),
           slope: (rng() - 0.5) * 0.28,
           freq1: 0.052 + rng() * 0.016,
           amp1: 4.4 + rng() * 2.2,
@@ -1947,9 +2181,7 @@ export class TerrainEvaluator {
         def = {
           id: `auto_path_${i}`,
           axis: "z",
-          offset:
-            this.bounds.centerX -
-            sideSign * (15.0 * spanScale + rng() * 7.5),
+          offset: -sideSign * (15.0 + rng() * 7.5),
           slope: (rng() - 0.5) * 0.26,
           freq1: 0.05 + rng() * 0.015,
           amp1: 4.0 + rng() * 2.0,
@@ -1967,17 +2199,10 @@ export class TerrainEvaluator {
         continue;
       }
 
-      // Precompute constant-side deflection ONCE per (road, puddle) so the
-      // deflection sign NEVER flips across t and can never create a split/seam.
+      // Precompute constant-side deflection ONCE per (road, puddle) with support
+      // clamped strictly inside that puddle's own zone so newly added neighboring
+      // zones can never alter roads inside existing zones.
       const halfPath = this.state.pathWidth * 0.5 * def.widthMult;
-      const minLim =
-        (def.axis === "z" ? this.bounds.minX : this.bounds.minZ) +
-        halfPath +
-        2.5;
-      const maxLim =
-        (def.axis === "z" ? this.bounds.maxX : this.bounds.maxZ) -
-        halfPath -
-        2.5;
       const constantFallbackDir = i % 2 === 0 ? 1 : -1;
 
       for (let pIdx = 0; pIdx < this.puddleSites.length; pIdx++) {
@@ -1989,15 +2214,18 @@ export class TerrainEvaluator {
         const dBase = baseAtPuddle - sAcross;
         if (Math.abs(dBase) >= clearance) continue;
 
-        let dir =
+        const dir =
           Math.abs(dBase) < 0.35 ? constantFallbackDir : dBase > 0 ? 1 : -1;
         const needed = clearance - Math.abs(dBase);
-        if (dir > 0 && baseAtPuddle + needed > maxLim) dir = -1;
-        else if (dir < 0 && baseAtPuddle - needed < minLim) dir = 1;
+        const zoneCenterAlong = Math.round(sAlong / ZONE_SIZE) * ZONE_SIZE;
+        const distToZoneBorder = Math.max(
+          2.0,
+          ZONE_SIZE * 0.5 - Math.abs(sAlong - zoneCenterAlong)
+        );
 
         def.deflections.push({
           sAlong,
-          maxRange: clearance * 3.1,
+          maxRange: Math.min(clearance * 2.8, distToZoneBorder),
           signedShift: dir * needed,
         });
       }
@@ -2005,14 +2233,26 @@ export class TerrainEvaluator {
       defs.push(def);
     }
 
-    // Apply per-chunk custom pathCount overrides (suppress excess passing global roads or generate local winding chunk trails)
+    // Apply per-chunk custom pathCount suppression + build a linked multi-zone road network
     const halfZone = ZONE_SIZE * 0.5;
+    const zoneByKey = new Map<string, ZoneConfig>();
+    for (let i = 0; i < this.activeZones.length; i++) {
+      const z = this.activeZones[i];
+      zoneByKey.set(makeZoneKey(z.gx, z.gz), z);
+    }
+
+    const activePassingDefsByZone = new Map<string, PathDefinition[]>();
+    const desiredCountByZone = new Map<string, number>();
+
     for (let zIdx = 0; zIdx < this.activeZones.length; zIdx++) {
       const zone = this.activeZones[zIdx];
-      if (zone.pathCount === undefined) continue;
-
-      const desiredCount = Math.max(0, Math.min(5, Math.round(zone.pathCount)));
+      const zKey = makeZoneKey(zone.gx, zone.gz);
       const zc = getZoneCenter(zone.gx, zone.gz);
+      const desiredCount =
+        zone.pathCount !== undefined
+          ? Math.max(0, Math.min(5, Math.round(zone.pathCount)))
+          : defs.length;
+      desiredCountByZone.set(zKey, desiredCount);
 
       const passingDefs: PathDefinition[] = [];
       for (let i = 0; i < defs.length; i++) {
@@ -2032,100 +2272,355 @@ export class TerrainEvaluator {
         if (passes) passingDefs.push(def);
       }
 
-      // Suppress excess global paths cleanly inside this chunk
-      for (let p = desiredCount; p < passingDefs.length; p++) {
-        passingDefs[p].suppressZones.push({
-          cx: zc.x,
-          cz: zc.z,
-          half: halfZone,
-          feather: 6.0,
-        });
-      }
-
-      // Generate extra zone-local winding paths when this chunk asks for more trails than pass through it
-      const extraNeeded = Math.max(0, desiredCount - passingDefs.length);
-      if (extraNeeded > 0) {
-        const zRng = mulberry32(
-          this.state.seed + 4391 + (zone.gx + 5) * 313 + (zone.gz + 5) * 617
-        );
-        const zonePuddles = this.puddleSites.filter(
-          (ps) =>
-            Math.abs(ps.x - zc.x) < halfZone && Math.abs(ps.z - zc.z) < halfZone
-        );
-
-        for (let k = 0; k < extraNeeded; k++) {
-          const axisZ = (passingDefs.length + k) % 2 === 0;
-          const spreadIdx = k === 0 ? 0 : (k % 2 === 1 ? 1 : -1) * Math.ceil(k * 0.5);
-          const baseOffset = spreadIdx * 9.5 + (zRng() - 0.5) * 6.5;
-          const slope = (zRng() - 0.5) * 0.34;
-          const ph1 = zRng() * Math.PI * 2;
-          const ph2 = zRng() * Math.PI * 2;
-          const amp1 = 4.2 + zRng() * 2.8;
-          const amp2 = 2.0 + zRng() * 1.5;
-          const widthMult = Math.max(0.72, 0.94 - k * 0.05);
-          const halfWidth = this.state.pathWidth * 0.5 * widthMult;
-
-          const pts: BrushPoint[] = [];
-          const steps = 22;
-          const spanHalf = halfZone - 2.2;
-          for (let s = 0; s <= steps; s++) {
-            const u = -1 + (s / steps) * 2;
-            const along = u * spanHalf;
-            let across =
-              baseOffset +
-              slope * along +
-              Math.sin(along * 0.11 + ph1) * amp1 +
-              Math.cos(along * 0.055 + ph2) * amp2;
-
-            across = Math.max(-halfZone + 4.5, Math.min(halfZone - 4.5, across));
-
-            let wx = axisZ ? zc.x + across : zc.x + along;
-            let wz = axisZ ? zc.z + along : zc.z + across;
-
-            // Gently steer around local zone puddles
-            for (let pi = 0; pi < zonePuddles.length; pi++) {
-              const ps = zonePuddles[pi];
-              const dx = wx - ps.x;
-              const dz = wz - ps.z;
-              const dist = Math.hypot(dx, dz);
-              const clear = ps.craterR + halfWidth + 1.8;
-              if (dist < clear && dist > 0.01) {
-                const push = clear - dist;
-                wx += (dx / dist) * push;
-                wz += (dz / dist) * push;
-              }
-            }
-
-            pts.push({ x: wx, z: wz });
-          }
-
-          const smoothed = smoothPolyline(pts, 2, 1.5);
-          const pad = halfWidth * 2.2 + 2.0;
-          let minX = Infinity;
-          let maxX = -Infinity;
-          let minZ = Infinity;
-          let maxZ = -Infinity;
-          for (let j = 0; j < smoothed.length; j++) {
-            if (smoothed[j].x - pad < minX) minX = smoothed[j].x - pad;
-            if (smoothed[j].x + pad > maxX) maxX = smoothed[j].x + pad;
-            if (smoothed[j].z - pad < minZ) minZ = smoothed[j].z - pad;
-            if (smoothed[j].z + pad > maxZ) maxZ = smoothed[j].z + pad;
-          }
-
-          zoneLocalPaths.push({
-            id: `zpath_${zone.gx}_${zone.gz}_${k}`,
-            points: smoothed,
-            halfWidth,
+      // Suppress excess global paths cleanly inside chunks with an explicit lower pathCount
+      if (zone.pathCount !== undefined) {
+        for (let p = desiredCount; p < passingDefs.length; p++) {
+          passingDefs[p].suppressZones.push({
             cx: zc.x,
             cz: zc.z,
             half: halfZone,
-            feather: 5.5,
-            minX,
-            maxX,
-            minZ,
-            maxZ,
+            feather: 6.0,
           });
         }
+        activePassingDefsByZone.set(zKey, passingDefs.slice(0, desiredCount));
+      } else {
+        activePassingDefsByZone.set(zKey, passingDefs);
+      }
+    }
+
+    const pushZonePolyline = (
+      id: string,
+      pts: BrushPoint[],
+      halfWidth: number,
+      cx: number,
+      cz: number,
+      feather: number
+    ) => {
+      const smoothed = smoothPolyline(pts, 2, 1.5);
+      const pad = halfWidth * 2.2 + 2.0;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (let j = 0; j < smoothed.length; j++) {
+        if (smoothed[j].x - pad < minX) minX = smoothed[j].x - pad;
+        if (smoothed[j].x + pad > maxX) maxX = smoothed[j].x + pad;
+        if (smoothed[j].z - pad < minZ) minZ = smoothed[j].z - pad;
+        if (smoothed[j].z + pad > maxZ) maxZ = smoothed[j].z + pad;
+      }
+      zoneLocalPaths.push({
+        id,
+        points: smoothed,
+        halfWidth,
+        cx,
+        cz,
+        half: halfZone,
+        feather,
+        minX,
+        maxX,
+        minZ,
+        maxZ,
+      });
+    };
+
+    const steerPointFromPuddles = (
+      px: number,
+      pz: number,
+      halfWidth: number,
+      puddles: PuddleSite[]
+    ): BrushPoint => {
+      let wx = px;
+      let wz = pz;
+      for (let pi = 0; pi < puddles.length; pi++) {
+        const ps = puddles[pi];
+        const dx = wx - ps.x;
+        const dz = wz - ps.z;
+        const dist = Math.hypot(dx, dz);
+        const clear = ps.craterR + halfWidth + 1.8;
+        if (dist < clear && dist > 0.01) {
+          const push = clear - dist;
+          wx += (dx / dist) * push;
+          wz += (dz / dist) * push;
+        }
+      }
+      return { x: wx, z: wz };
+    };
+
+    // Deterministic hub per path-enabled zone: snaps onto a passing global road if present,
+    // otherwise uses a coordinate-hashed interior hub so all linked trails meet cleanly.
+    const zoneHubs = new Map<string, BrushPoint>();
+    const linkedEdgeCounts = new Map<string, number>();
+
+    for (let zIdx = 0; zIdx < this.activeZones.length; zIdx++) {
+      const zone = this.activeZones[zIdx];
+      const zKey = makeZoneKey(zone.gx, zone.gz);
+      const desired = desiredCountByZone.get(zKey) ?? 0;
+      linkedEdgeCounts.set(zKey, 0);
+      if (desired <= 0) continue;
+
+      const zc = getZoneCenter(zone.gx, zone.gz);
+      const passing = activePassingDefsByZone.get(zKey) ?? [];
+      let hub: BrushPoint | null = null;
+
+      if (passing.length > 0) {
+        const primary = passing[0];
+        const tMid = primary.axis === "z" ? zc.z : zc.x;
+        const cMid = this.evalPathCoord(primary, tMid);
+        const hx = primary.axis === "z" ? cMid : tMid;
+        const hz = primary.axis === "z" ? tMid : cMid;
+        if (
+          Math.abs(hx - zc.x) < halfZone - 4.5 &&
+          Math.abs(hz - zc.z) < halfZone - 4.5
+        ) {
+          hub = { x: hx, z: hz };
+        }
+      }
+
+      if (!hub) {
+        const hRng = mulberry32(
+          hashZoneSeed(this.state.seed, zone.gx, zone.gz, 8333)
+        );
+        const rawX = zc.x + (hRng() - 0.5) * 16.0;
+        const rawZ = zc.z + (hRng() - 0.5) * 16.0;
+        const localPuddles = this.puddleSites.filter(
+          (ps) =>
+            Math.abs(ps.x - zc.x) < halfZone && Math.abs(ps.z - zc.z) < halfZone
+        );
+        hub = steerPointFromPuddles(
+          rawX,
+          rawZ,
+          this.state.pathWidth * 0.45,
+          localPuddles
+        );
+      }
+      zoneHubs.set(zKey, hub);
+    }
+
+    // Link every orthogonally adjacent pair of path-enabled zones seamlessly across
+    // their shared border whenever no active global road already connects them.
+    if (this.activeZones.length > 1) {
+      const hasGlobalCrossing = (
+        zoneA: ZoneConfig,
+        zoneB: ZoneConfig,
+        isEast: boolean
+      ): boolean => {
+        const keyA = makeZoneKey(zoneA.gx, zoneA.gz);
+        const keyB = makeZoneKey(zoneB.gx, zoneB.gz);
+        const passA = activePassingDefsByZone.get(keyA) ?? [];
+        const passB = activePassingDefsByZone.get(keyB) ?? [];
+        const zcA = getZoneCenter(zoneA.gx, zoneA.gz);
+        const borderAlong = isEast ? zcA.x + halfZone : zcA.z + halfZone;
+        const centerAcross = isEast ? zcA.z : zcA.x;
+
+        for (let i = 0; i < passA.length; i++) {
+          const def = passA[i];
+          if (!passB.includes(def)) continue;
+          if ((isEast && def.axis !== "x") || (!isEast && def.axis !== "z")) {
+            continue;
+          }
+          const cross = this.evalPathCoord(def, borderAlong);
+          if (Math.abs(cross - centerAcross) < halfZone - 3.5) {
+            return true;
+          }
+        }
+        return false;
+      };
+
+      const buildLinkedBorderRoad = (
+        id: string,
+        zoneA: ZoneConfig,
+        zoneB: ZoneConfig,
+        isEast: boolean,
+        portalBias: number,
+        widthMult: number
+      ) => {
+        const keyA = makeZoneKey(zoneA.gx, zoneA.gz);
+        const keyB = makeZoneKey(zoneB.gx, zoneB.gz);
+        const hubA = zoneHubs.get(keyA);
+        const hubB = zoneHubs.get(keyB);
+        if (!hubA || !hubB) return;
+
+        const zcA = getZoneCenter(zoneA.gx, zoneA.gz);
+        const edgeRng = mulberry32(
+          hashZoneSeed(
+            this.state.seed,
+            zoneA.gx,
+            zoneA.gz,
+            (isEast ? 8111 : 8221) + Math.round(portalBias * 97)
+          )
+        );
+        const halfWidth = this.state.pathWidth * 0.5 * widthMult;
+
+        const portalOffset =
+          portalBias === 0
+            ? (edgeRng() - 0.5) * 20.0
+            : portalBias * (11.5 + edgeRng() * 8.0);
+        const rawPortal: BrushPoint = isEast
+          ? { x: zcA.x + halfZone, z: zcA.z + portalOffset }
+          : { x: zcA.x + portalOffset, z: zcA.z + halfZone };
+
+        const pairPuddles = this.puddleSites.filter(
+          (ps) => ps.zoneKey === keyA || ps.zoneKey === keyB
+        );
+        const portal = steerPointFromPuddles(
+          rawPortal.x,
+          rawPortal.z,
+          halfWidth,
+          pairPuddles
+        );
+
+        const swayAmp = (edgeRng() - 0.5) * 9.5;
+        const swayPhase = edgeRng() * Math.PI * 2;
+        const pts: BrushPoint[] = [];
+        const segSteps = 10;
+
+        // First half: hubA -> border portal; Second half: border portal -> hubB
+        const appendArc = (p0: BrushPoint, p1: BrushPoint, skipFirst: boolean) => {
+          const dx = p1.x - p0.x;
+          const dz = p1.z - p0.z;
+          const len = Math.hypot(dx, dz) || 1;
+          const nx = -dz / len;
+          const nz = dx / len;
+          for (let s = skipFirst ? 1 : 0; s <= segSteps; s++) {
+            const u = s / segSteps;
+            const env = Math.sin(u * Math.PI);
+            const curve = Math.sin(u * Math.PI * 1.5 + swayPhase) * swayAmp * env;
+            const rawX = p0.x + dx * u + nx * curve;
+            const rawZ = p0.z + dz * u + nz * curve;
+            pts.push(
+              s === 0 || s === segSteps
+                ? { x: rawX, z: rawZ }
+                : steerPointFromPuddles(rawX, rawZ, halfWidth, pairPuddles)
+            );
+          }
+        };
+
+        appendArc(hubA, portal, false);
+        appendArc(portal, hubB, true);
+
+        // feather: 0 => full-strength continuous road seamlessly crossing the shared border
+        pushZonePolyline(id, pts, halfWidth, portal.x, portal.z, 0);
+        linkedEdgeCounts.set(keyA, (linkedEdgeCounts.get(keyA) ?? 0) + 1);
+        linkedEdgeCounts.set(keyB, (linkedEdgeCounts.get(keyB) ?? 0) + 1);
+      };
+
+      for (let zIdx = 0; zIdx < this.activeZones.length; zIdx++) {
+        const zoneA = this.activeZones[zIdx];
+        const keyA = makeZoneKey(zoneA.gx, zoneA.gz);
+        const desiredA = desiredCountByZone.get(keyA) ?? 0;
+        if (desiredA <= 0) continue;
+
+        const neighbors: Array<{ zone: ZoneConfig; isEast: boolean }> = [];
+        const east = zoneByKey.get(`${zoneA.gx + 1},${zoneA.gz}`);
+        if (east) neighbors.push({ zone: east, isEast: true });
+        const south = zoneByKey.get(`${zoneA.gx},${zoneA.gz + 1}`);
+        if (south) neighbors.push({ zone: south, isEast: false });
+
+        for (let nIdx = 0; nIdx < neighbors.length; nIdx++) {
+          const { zone: zoneB, isEast } = neighbors[nIdx];
+          const keyB = makeZoneKey(zoneB.gx, zoneB.gz);
+          const desiredB = desiredCountByZone.get(keyB) ?? 0;
+          if (desiredB <= 0) continue;
+
+          const dirTag = isEast ? "e" : "s";
+          const alreadyGlobal = hasGlobalCrossing(zoneA, zoneB, isEast);
+          if (!alreadyGlobal) {
+            buildLinkedBorderRoad(
+              `link_${zoneA.gx}_${zoneA.gz}_${dirTag}_0`,
+              zoneA,
+              zoneB,
+              isEast,
+              0,
+              0.88
+            );
+          }
+
+          // When both adjacent zones ask for multiple paths (e.g. Chunk Paths >= 3),
+          // add a secondary linked branch across their shared border too.
+          if (Math.min(desiredA, desiredB) >= 3) {
+            buildLinkedBorderRoad(
+              `link_${zoneA.gx}_${zoneA.gz}_${dirTag}_1`,
+              zoneA,
+              zoneB,
+              isEast,
+              (zoneA.gx + zoneA.gz) % 2 === 0 ? 1 : -1,
+              0.78
+            );
+          }
+        }
+      }
+    }
+
+    // Generate extra zone-local trails branching cleanly from the zone's hub when a chunk
+    // explicitly asks for more paths than the global + linked trails passing through it.
+    for (let zIdx = 0; zIdx < this.activeZones.length; zIdx++) {
+      const zone = this.activeZones[zIdx];
+      if (zone.pathCount === undefined) continue;
+
+      const zKey = makeZoneKey(zone.gx, zone.gz);
+      const desiredCount = desiredCountByZone.get(zKey) ?? 0;
+      const existingCount =
+        (activePassingDefsByZone.get(zKey)?.length ?? 0) +
+        (linkedEdgeCounts.get(zKey) ?? 0);
+      const extraNeeded = Math.max(0, desiredCount - existingCount);
+      if (extraNeeded <= 0) continue;
+
+      const zc = getZoneCenter(zone.gx, zone.gz);
+      const hub = zoneHubs.get(zKey) ?? zc;
+      const zRng = mulberry32(
+        hashZoneSeed(this.state.seed, zone.gx, zone.gz, 4391)
+      );
+      const zonePuddles = this.puddleSites.filter(
+        (ps) =>
+          Math.abs(ps.x - zc.x) < halfZone && Math.abs(ps.z - zc.z) < halfZone
+      );
+
+      for (let k = 0; k < extraNeeded; k++) {
+        const axisZ = (existingCount + k) % 2 === 0;
+        const slope = (zRng() - 0.5) * 0.34;
+        const ph1 = zRng() * Math.PI * 2;
+        const ph2 = zRng() * Math.PI * 2;
+        const amp1 = 3.8 + zRng() * 2.6;
+        const amp2 = 1.8 + zRng() * 1.4;
+        const widthMult = Math.max(0.72, 0.92 - k * 0.05);
+        const halfWidth = this.state.pathWidth * 0.5 * widthMult;
+
+        // Anchor the trail right through the zone's hub so it connects seamlessly into the network
+        const hubAlong = axisZ ? hub.z - zc.z : hub.x - zc.x;
+        const hubAcross = axisZ ? hub.x - zc.x : hub.z - zc.z;
+        const waveAtHub =
+          slope * hubAlong +
+          Math.sin(hubAlong * 0.11 + ph1) * amp1 +
+          Math.cos(hubAlong * 0.055 + ph2) * amp2;
+        const baseOffset = hubAcross - waveAtHub;
+
+        const pts: BrushPoint[] = [];
+        const steps = 22;
+        const spanHalf = halfZone - 2.2;
+        for (let s = 0; s <= steps; s++) {
+          const u = -1 + (s / steps) * 2;
+          const along = u * spanHalf;
+          let across =
+            baseOffset +
+            slope * along +
+            Math.sin(along * 0.11 + ph1) * amp1 +
+            Math.cos(along * 0.055 + ph2) * amp2;
+
+          across = Math.max(-halfZone + 4.5, Math.min(halfZone - 4.5, across));
+
+          const rawX = axisZ ? zc.x + across : zc.x + along;
+          const rawZ = axisZ ? zc.z + along : zc.z + across;
+          pts.push(steerPointFromPuddles(rawX, rawZ, halfWidth, zonePuddles));
+        }
+
+        pushZonePolyline(
+          `zpath_${zone.gx}_${zone.gz}_${k}`,
+          pts,
+          halfWidth,
+          zc.x,
+          zc.z,
+          5.5
+        );
       }
     }
 
@@ -2143,7 +2638,6 @@ export class TerrainEvaluator {
 
   public evalPathCoord(def: PathDefinition, t: number): number {
     let coord = this.getBasePathCoord(def, t);
-    const halfPath = this.state.pathWidth * 0.5 * def.widthMult;
 
     for (let i = 0; i < def.deflections.length; i++) {
       const d = def.deflections[i];
@@ -2156,15 +2650,7 @@ export class TerrainEvaluator {
       coord += d.signedShift * weight;
     }
 
-    const minLim =
-      (def.axis === "z" ? this.bounds.minX : this.bounds.minZ) +
-      halfPath +
-      2.0;
-    const maxLim =
-      (def.axis === "z" ? this.bounds.maxX : this.bounds.maxZ) -
-      halfPath -
-      2.0;
-    return Math.max(minLim, Math.min(maxLim, coord));
+    return coord;
   }
 
   public getPathCenterX(z: number): number {
@@ -2208,11 +2694,14 @@ export class TerrainEvaluator {
       }
     }
 
-    // 2. Per-zone local custom trails
+    // 2. Per-zone local & linked inter-zone trails
     for (let i = 0; i < this.zonePaths.length; i++) {
       const zp = this.zonePaths[i];
       if (x < zp.minX || x > zp.maxX || z < zp.minZ || z > zp.maxZ) continue;
-      const fade = evalZoneFeatherMask(x, z, zp.cx, zp.cz, zp.half, zp.feather);
+      const fade =
+        zp.feather > 0
+          ? evalZoneFeatherMask(x, z, zp.cx, zp.cz, zp.half, zp.feather)
+          : 1.0;
       if (fade <= 0.005) continue;
       let bestSq = Infinity;
       const pts = zp.points;

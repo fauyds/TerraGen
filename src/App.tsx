@@ -29,6 +29,7 @@ import {
   ZONE_SIZE,
 } from "./data/biomes";
 import { ForestSceneEngine } from "./engine/ForestSceneEngine";
+import { generateMountainsForZones } from "./engine/terrainMath";
 import { DEFAULT_EXPORT_TEXTURE_QUALITY } from "./engine/exporters";
 import {
   deleteProjectFromStorage,
@@ -1018,6 +1019,50 @@ function SylvanWorldApp({
     stagePendingChange(["landformFeatures"], { rebuildWorld: true });
   }, [stagePendingChange]);
 
+  const mountainGenVariantRef = useRef(0);
+
+  const handleGenerateMountains = useCallback(
+    (zoneKeys?: ZoneKey[]) => {
+      const curr = worldStateRef.current;
+      const targetZones =
+        zoneKeys && zoneKeys.length > 0
+          ? zoneKeys
+              .map((k) => curr.zones[k])
+              .filter((z): z is ZoneConfig => Boolean(z))
+          : Object.values(curr.zones);
+      if (targetZones.length === 0) return;
+
+      const variant = mountainGenVariantRef.current++;
+      const generated = generateMountainsForZones(targetZones, curr.seed, {
+        height: curr.landformHeight,
+        roughness: curr.landformRoughness,
+        variant,
+      });
+      if (generated.length === 0) return;
+
+      setWorldState((prev) => ({
+        ...prev,
+        landformFeatures: [...prev.landformFeatures, ...generated],
+      }));
+      stagePendingChange(["landformFeatures"], { rebuildWorld: true });
+    },
+    [stagePendingChange]
+  );
+
+  const handleClearMountains = useCallback(() => {
+    const hasMountains = worldStateRef.current.landformFeatures.some(
+      (f) => f.kind === "mountain"
+    );
+    if (!hasMountains) return;
+    setWorldState((prev) => ({
+      ...prev,
+      landformFeatures: prev.landformFeatures.filter(
+        (f) => f.kind !== "mountain"
+      ),
+    }));
+    stagePendingChange(["landformFeatures"], { rebuildWorld: true });
+  }, [stagePendingChange]);
+
   const handleSaveProject = useCallback(
     (name: string) => {
       if (pendingKeysRef.current.size > 0) {
@@ -1881,6 +1926,8 @@ function SylvanWorldApp({
         onResetObjectBrush={handleResetObjectBrush}
         onUndoLandform={handleUndoLandform}
         onClearLandforms={handleClearLandforms}
+        onGenerateMountains={handleGenerateMountains}
+        onClearMountains={handleClearMountains}
         onUndoSculptStroke={handleUndoSculptStroke}
         onResetSculptStrokes={handleResetSculptStrokes}
         onSaveProject={handleSaveProject}

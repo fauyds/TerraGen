@@ -183,6 +183,8 @@ interface ControlDockProps {
   onResetObjectBrush: () => void;
   onUndoLandform: () => void;
   onClearLandforms: () => void;
+  onGenerateMountains: (zoneKeys?: ZoneKey[]) => void;
+  onClearMountains: () => void;
   onUndoSculptStroke: () => void;
   onResetSculptStrokes: () => void;
   onSaveProject: (name: string) => void;
@@ -311,6 +313,8 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   onResetObjectBrush,
   onUndoLandform,
   onClearLandforms,
+  onGenerateMountains,
+  onClearMountains,
   onUndoSculptStroke,
   onResetSculptStrokes,
   onSaveProject,
@@ -2823,6 +2827,107 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                     }
                   />
                 </div>
+
+                {/* Procedural Mountain Range Generator (works for Global, 1 Chunk, or Multi-Selected Chunks) */}
+                {(() => {
+                  const mountainCount = state.landformFeatures.filter(
+                    (f) => f.kind === "mountain"
+                  ).length;
+                  const targetLabel = isChunkScope
+                    ? targetChunkKeys.length > 1
+                      ? `${targetChunkKeys.length} Chunks`
+                      : `Chunk (${selectedCoord.gx},${selectedCoord.gz})`
+                    : "All Zones";
+                  return (
+                    <div
+                      style={{ backgroundColor: colors.nestedElementSurface }}
+                      className="rounded-[12px] p-2.5 flex flex-col gap-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="inline-flex items-center gap-1.5 min-w-0">
+                          <Mountain
+                            className="w-3.5 h-3.5 shrink-0"
+                            style={{ color: colors.textPrimary }}
+                          />
+                          <span
+                            className="text-[11px] font-semibold truncate"
+                            style={{ color: colors.textPrimary }}
+                          >
+                            Mountains · {targetLabel}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onGenerateMountains(
+                                isChunkScope ? targetChunkKeys : undefined
+                              )
+                            }
+                            title={`Generate mountain range on ${targetLabel}`}
+                            aria-label={`Generate mountains on ${targetLabel}`}
+                            style={{
+                              backgroundColor: colors.buttonPrimary,
+                              color: colors.buttonPrimaryText,
+                            }}
+                            className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold cursor-pointer transition-opacity hover:opacity-90"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            <span>Generate</span>
+                          </button>
+                          {mountainCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={onClearMountains}
+                              title="Clear generated mountains"
+                              aria-label="Clear generated mountains"
+                              style={{
+                                backgroundColor: colors.cardSurface,
+                                color: colors.textSecondary,
+                              }}
+                              className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-semibold cursor-pointer transition-opacity hover:opacity-85"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Clear</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div
+                        className={`grid ${
+                          isSideDock
+                            ? "grid-cols-1 gap-y-2"
+                            : "grid-cols-2 gap-x-3.5 gap-y-2"
+                        }`}
+                      >
+                        <SliderRow
+                          label="Peak Height"
+                          valueLabel={`${state.landformHeight.toFixed(0)}m`}
+                          min={6}
+                          max={34}
+                          step={1}
+                          value={state.landformHeight}
+                          onChange={(landformHeight) =>
+                            onUpdateState({ landformHeight })
+                          }
+                        />
+                        <SliderRow
+                          label="Ridge Crags"
+                          valueLabel={`${Math.round(
+                            state.landformRoughness * 100
+                          )}%`}
+                          min={10}
+                          max={100}
+                          step={5}
+                          value={Math.round(state.landformRoughness * 100)}
+                          onChange={(pct) =>
+                            onUpdateState({ landformRoughness: pct / 100 })
+                          }
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
 

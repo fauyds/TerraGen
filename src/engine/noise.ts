@@ -19,6 +19,23 @@ export function hash2D(ix: number, iz: number, seed: number): number {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
+export function hashZoneSeed(
+  seed: number,
+  gx: number,
+  gz: number,
+  salt = 0
+): number {
+  let h =
+    (Math.imul(seed | 0, 0x9e3779b1) ^
+      Math.imul((gx + 17) | 0, 0x85ebca6b) ^
+      Math.imul((gz + 31) | 0, 0xc2b2ae35) ^
+      Math.imul(salt | 0, 0x27d4eb2f)) |
+    0;
+  h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
+  h = Math.imul(h ^ (h >>> 12), 0x297a2d39);
+  return (h ^ (h >>> 15)) >>> 0;
+}
+
 export function smoothstep(t: number): number {
   const c = Math.max(0, Math.min(1, t));
   return c * c * (3 - 2 * c);
