@@ -253,6 +253,7 @@ export interface ZoneConfig {
   puddleDepth?: number; // 0.05..12.0 (legacy/midpoint, undefined = inherit global)
   puddleDepthMin?: number; // 0.05..12.0 (undefined = inherit global)
   puddleDepthMax?: number; // 0.05..12.0 (undefined = inherit global)
+  puddleWidthScale?: number; // 0.45..6.0 (undefined = inherit global craterRadiusScale)
 }
 
 export interface CustomPuddle {
@@ -289,6 +290,7 @@ export interface WorldState {
   terrainSubdiv: number; // 0.5..2.0
   mudSubdiv: number; // 1..32
   puddleMode: PuddleMode;
+  autoPuddleWidths: Record<string, number>; // per-auto-puddle basin width in meters (2.2..32.0)
   separateSurfaceZones: boolean;
   customPuddles: CustomPuddle[];
   pendingCustomPuddles: CustomPuddle[];
@@ -428,15 +430,32 @@ export interface LightingConfig {
 }
 
 export interface PuddleSite {
+  id: string;
+  isAuto: boolean;
+  indexInZone: number;
   x: number;
   z: number;
   halfSide: number;
   craterR: number;
+  baseCraterR: number;
   depth: number;
   floorY: number;
   waterY: number;
   biome: BiomeId;
   zoneKey: ZoneKey;
+}
+
+export interface AutoPuddleInfo {
+  id: string;
+  indexInZone: number;
+  zoneKey: ZoneKey;
+  biome: BiomeId;
+  x: number;
+  z: number;
+  width: number;
+  defaultWidth: number;
+  puddleWidth: number;
+  depth: number;
 }
 
 export interface WorldStats {
@@ -448,6 +467,7 @@ export interface WorldStats {
   lilypadCount: number;
   rockCount: number;
   puddleCount: number;
+  autoPuddles: AutoPuddleInfo[];
   worldWidth: number;
   worldDepth: number;
 }

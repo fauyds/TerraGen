@@ -547,6 +547,11 @@ export class TerrainEvaluator {
   public readonly evaluatedLandforms: EvaluatedLandform[];
   public readonly landformCraters: LandformCraterPool[];
   public readonly puddleSites: PuddleSite[];
+  public readonly allPuddleFootprints: Array<{
+    x: number;
+    z: number;
+    baseCraterR: number;
+  }>;
   public readonly pathDefs: PathDefinition[];
   public readonly zonePaths: EvaluatedZonePath[];
 
@@ -589,7 +594,9 @@ export class TerrainEvaluator {
     this.landformCraters = this.buildLandformCraters();
     this.drawnWaters = this.buildDrawnWaters();
     this.evaluatedRivers = this.buildAllRivers();
-    this.puddleSites = this.computeMudPuddleSites();
+    const computedPuddles = this.computeMudPuddleSites();
+    this.puddleSites = computedPuddles.sites;
+    this.allPuddleFootprints = computedPuddles.footprints;
     const computedPaths = this.computePathDefinitions();
     this.pathDefs = computedPaths.globalDefs;
     this.zonePaths = computedPaths.zoneLocalPaths;
@@ -1895,16 +1902,18 @@ export class TerrainEvaluator {
   public isObjectRemoved(
     target: RemoverTarget,
     x: number,
-    z: number
+    z: number,
+    extraRadius = 0
   ): boolean {
     const masks = this.state.removedObjects;
     if (!masks || masks.length === 0) return false;
     for (let i = 0; i < masks.length; i++) {
       const m = masks[i];
       if (m.target !== "all" && m.target !== target) continue;
+      const r = m.radius + extraRadius;
       const dx = x - m.x;
       const dz = z - m.z;
-      if (dx * dx + dz * dz <= m.radius * m.radius) {
+      if (dx * dx + dz * dz <= r * r) {
         return true;
       }
     }
@@ -2504,9 +2513,16 @@ export class TerrainEvaluator {
     };
   }
 
-  public isInRiver(x: number, z: number, extraMargin = 0): boolean {
-    const baseRem = this.getRiverRemovalFactor(x, z);
-    if (baseRem > 0.5) return false;
+  public isInRiver(
+    x: number,
+    z: number,
+    extraMargin = 0,
+    ignoreRemoval = false
+  ): boolean {
+    if (!ignoreRemoval) {
+      const baseRem = this.getRiverRemovalFactor(x, z);
+      if (baseRem > 0.5) return false;
+    }
     const mtnSuppress =
       this.mountainLandforms.length > 0
         ? this.getMountainSuppressionAt(x, z, 2.2)
@@ -2601,8 +2617,12 @@ export class TerrainEvaluator {
     return minH;
   }
 
-  private computeMudPuddleSites(): PuddleSite[] {
+  private computeMudPuddleSites(): {
+    sites: PuddleSite[];
+    footprints: Array<{ x: number; z: number; baseCraterR: number }>;
+  } {
     const sites: PuddleSite[] = [];
+    const footprints: Array<{ x: number; z: number; baseCraterR: number }> = [];
     const layoutSeed = this.getLayoutSeed();
     const halfZone = ZONE_SIZE * 0.5;
     const maxCraterR = Math.min(halfZone - 5.5, 16.0);
@@ -2629,33 +2649,96 @@ export class TerrainEvaluator {
       baseHalfSide: number,
       zone: ZoneConfig,
       depthRoll: number,
+      id: string,
+      isAuto: boolean,
+      indexInZone: number,
       allowNearRiver = false,
       isCustom = false
     ): boolean => {
       const zc = getZoneCenter(zone.gx, zone.gz);
-      const desiredCraterR = baseHalfSide * 1.56 * this.state.craterRadiusScale;
-      const craterR = Math.max(1.1, Math.min(maxCraterR, desiredCraterR));
-      const halfSide = Math.min(craterR / 1.56, halfZone - 4.0);
-      const margin = Math.max(craterR + 2.2, halfSide + 2.4);
+      const placementCraterR = Math.max(
+        1.1,
+        Math.min(
+          maxCraterR,
+          baseHalfSide * 1.56 * this.state.craterRadiusScale
+        )
+      );
+      const placementHalf = Math.min(placementCraterR / 1.56, halfZone - 4.0);
+      const margin = Math.max(placementCraterR + 2.2, placementHalf + 2.4);
       const clampHalf = Math.max(1.0, halfZone - margin);
 
       const cx = Math.max(zc.x - clampHalf, Math.min(zc.x + clampHalf, rawX));
       const cz = Math.max(zc.z - clampHalf, Math.min(zc.z + clampHalf, rawZ));
 
-      if (!isCustom && this.isObjectRemoved("pond", cx, cz)) return false;
-      if (!isCustom && this.isOnMountain(cx, cz, craterR * 0.65)) return false;
-      if (!allowNearRiver && this.isInRiver(cx, cz, craterR + 1.5)) return false;
-      if (!allowNearRiver && this.isInDrawnWater(cx, cz, craterR + 1.5))
+      if (!isCustom && this.isOnMountain(cx, cz, placementCraterR * 0.65))
+        return false;
+      if (
+        !allowNearRiver &&
+        this.isInRiver(cx, cz, placementCraterR + 1.5, true)
+      )
+        return false;
+      if (!allowNearRiver && this.isInDrawnWater(cx, cz, placementCraterR + 1.5))
         return false;
 
-      for (let i = 0; i < sites.length; i++) {
-        const s = sites[i];
-        const minDist = s.craterR + craterR + 1.6;
-        if (Math.hypot(cx - s.x, cz - s.z) < minDist) return false;
+      for (let i = 0; i < footprints.length; i++) {
+        const f = footprints[i];
+        const minDist = f.baseCraterR + placementCraterR + 1.6;
+        if (Math.hypot(cx - f.x, cz - f.z) < minDist) return false;
       }
 
-      const minRimH = this.getMinCraterRimHeight(cx, cz, craterR);
-      const centerBaseH = this.getBaseTerrainHeight(cx, cz);
+      // Reserve this slot unconditionally so removing a puddle never causes a
+      // replacement puddle to spawn or shifts subsequent puddles/foliage.
+      footprints.push({ x: cx, z: cz, baseCraterR: placementCraterR });
+
+      // Apply per-chunk width scale, then per-auto-puddle width override
+      const zoneWidthScale =
+        zone.puddleWidthScale ?? this.state.craterRadiusScale;
+      const defaultCraterR = Math.max(
+        1.1,
+        Math.min(maxCraterR, baseHalfSide * 1.56 * zoneWidthScale)
+      );
+      const customWidth = isAuto
+        ? this.state.autoPuddleWidths?.[id]
+        : undefined;
+      const craterR =
+        typeof customWidth === "number" && Number.isFinite(customWidth)
+          ? Math.max(1.1, Math.min(maxCraterR, customWidth * 0.5))
+          : defaultCraterR;
+
+      // If widened beyond base placement radius, keep basin safely inside outer world borders
+      let finalX = cx;
+      let finalZ = cz;
+      if (craterR > placementCraterR) {
+        const hasNegX = Boolean(
+          this.state.zones[`${zone.gx - 1},${zone.gz}`]
+        );
+        const hasPosX = Boolean(
+          this.state.zones[`${zone.gx + 1},${zone.gz}`]
+        );
+        const hasNegZ = Boolean(
+          this.state.zones[`${zone.gx},${zone.gz - 1}`]
+        );
+        const hasPosZ = Boolean(
+          this.state.zones[`${zone.gx},${zone.gz + 1}`]
+        );
+        const edgePad = craterR + 1.4;
+        if (!hasNegX) finalX = Math.max(zc.x - halfZone + edgePad, finalX);
+        if (!hasPosX) finalX = Math.min(zc.x + halfZone - edgePad, finalX);
+        if (!hasNegZ) finalZ = Math.max(zc.z - halfZone + edgePad, finalZ);
+        if (!hasPosZ) finalZ = Math.min(zc.z + halfZone - edgePad, finalZ);
+      }
+
+      // Check removal mask AFTER reserving the slot so removed pools stay gone
+      if (
+        !isCustom &&
+        this.isObjectRemoved("pond", finalX, finalZ, Math.max(1.2, craterR * 0.6))
+      ) {
+        return true;
+      }
+
+      const halfSide = Math.min(craterR / 1.56, halfZone - 4.0);
+      const minRimH = this.getMinCraterRimHeight(finalX, finalZ, craterR);
+      const centerBaseH = this.getBaseTerrainHeight(finalX, finalZ);
       const [minD, maxD] = resolveZoneDepthRange(zone);
       const depth = minD + Math.max(0, Math.min(1, depthRoll)) * (maxD - minD);
       const floorY = Math.min(minRimH, centerBaseH) - depth;
@@ -2664,13 +2747,17 @@ export class TerrainEvaluator {
         floorY + depth * 0.68
       );
       // Respect transformed drawn biomes at this pool's coordinates!
-      const localBiome = this.getDominantBiomeAt(cx, cz).id;
+      const localBiome = this.getDominantBiomeAt(finalX, finalZ).id;
 
       sites.push({
-        x: cx,
-        z: cz,
+        id,
+        isAuto,
+        indexInZone,
+        x: finalX,
+        z: finalZ,
         halfSide,
         craterR,
+        baseCraterR: defaultCraterR,
         depth,
         floorY,
         waterY,
@@ -2687,7 +2774,18 @@ export class TerrainEvaluator {
       const cpRng = mulberry32(layoutSeed + 700 + idx * 31);
       const rSeed = cpRng();
       const dRoll = cpRng();
-      pushValidatedSite(cp.x, cp.z, 1.5 + rSeed * 0.75, zone, dRoll, true, true);
+      pushValidatedSite(
+        cp.x,
+        cp.z,
+        1.5 + rSeed * 0.75,
+        zone,
+        dRoll,
+        `custom_${idx}`,
+        false,
+        idx,
+        true,
+        true
+      );
     });
 
     if (this.state.puddleMode !== "custom") {
@@ -2697,6 +2795,7 @@ export class TerrainEvaluator {
 
         const biome = BIOME_PRESETS[zone.biome];
         const zc = getZoneCenter(zone.gx, zone.gz);
+        const zoneKey = makeZoneKey(zone.gx, zone.gz);
         const rng = mulberry32(
           hashZoneSeed(layoutSeed, zone.gx, zone.gz, 511)
         );
@@ -2723,14 +2822,28 @@ export class TerrainEvaluator {
           }
           const baseHalf = 1.3 + rng() * 0.9;
           const depthRoll = rng();
-          if (pushValidatedSite(cx, cz, baseHalf, zone, depthRoll, false)) {
+          const autoId = `auto_${zoneKey}_${placedHere}`;
+          if (
+            pushValidatedSite(
+              cx,
+              cz,
+              baseHalf,
+              zone,
+              depthRoll,
+              autoId,
+              true,
+              placedHere,
+              false,
+              false
+            )
+          ) {
             placedHere++;
           }
         }
       });
     }
 
-    return sites;
+    return { sites, footprints };
   }
 
   // ---- Fixed Roads + Per-Chunk Custom Path Overrides ----
@@ -3301,8 +3414,10 @@ export class TerrainEvaluator {
     z: number
   ): {
     pathMask: number;
+    rawPathMask: number;
     clearingMask: number;
     distPath: number;
+    rawDistPath: number;
   } {
     const baseHalfW = this.state.pathWidth * 0.5;
     let bestPathMask = 0;
@@ -3413,6 +3528,7 @@ export class TerrainEvaluator {
       if (edgeDist < minEdgeDist) minEdgeDist = edgeDist;
     }
 
+    const rawPathMask = bestPathMask;
     const pathRem = this.getPathRemovalFactor(x, z);
     if (pathRem > 0.001) {
       bestPathMask *= 1 - pathRem;
@@ -3423,11 +3539,17 @@ export class TerrainEvaluator {
       this.zonePaths.length > 0 ||
       this.manualPaths.length > 0 ||
       (this.state.mountainPathsEnabled && this.mountainClusters.length > 0);
-    const distPath =
-      hasAnyPath && pathRem < 0.55 ? Math.max(0, minEdgeDist + baseHalfW) : 999;
+    const rawDistPath = hasAnyPath ? Math.max(0, minEdgeDist + baseHalfW) : 999;
+    const distPath = pathRem < 0.55 ? rawDistPath : 999;
     const clearingMask =
       1.0 - smoothstep((Math.hypot(x, z) - 6.5) / 13.0);
-    return { pathMask: bestPathMask, clearingMask, distPath };
+    return {
+      pathMask: bestPathMask,
+      rawPathMask,
+      clearingMask,
+      distPath,
+      rawDistPath,
+    };
   }
 
   public getTerrainHeight(x: number, z: number): number {

@@ -760,6 +760,7 @@ export function createInitialWorldState(): WorldState {
     terrainSubdiv: 1.0,
     mudSubdiv: 2,
     puddleMode: "auto",
+    autoPuddleWidths: {},
     separateSurfaceZones: false,
     customPuddles: [],
     pendingCustomPuddles: [],

@@ -389,6 +389,7 @@ function SylvanWorldApp({
     lilypadCount: 0,
     rockCount: 0,
     puddleCount: 0,
+    autoPuddles: [],
     worldWidth: ZONE_SIZE,
     worldDepth: ZONE_SIZE,
   });
@@ -573,6 +574,7 @@ function SylvanWorldApp({
       setPendingChangeCount(0);
 
       engineRef.current?.updateState(next, updateFlags);
+      engineRef.current?.setHighlightedPuddle(null);
 
       if (shouldResetCamera) {
         window.setTimeout(() => {
@@ -608,6 +610,7 @@ function SylvanWorldApp({
       updateSelectionOutline: true,
       updatePendingBiomePreview: true,
     });
+    engineRef.current?.setHighlightedPuddle(null);
     showToast("Discarded unapplied changes");
   }, [showToast]);
 
@@ -2029,6 +2032,7 @@ function SylvanWorldApp({
           | "puddleDepth"
           | "puddleDepthMin"
           | "puddleDepthMax"
+          | "puddleWidthScale"
         >
       >
     ) => {
@@ -2041,7 +2045,13 @@ function SylvanWorldApp({
         for (const k of keys) {
           const existing = nextZones[k];
           if (existing) {
-            nextZones[k] = { ...existing, ...patch };
+            const updated: ZoneConfig = { ...existing, ...patch };
+            for (const [pk, pv] of Object.entries(patch)) {
+              if (pv === undefined) {
+                delete (updated as unknown as Record<string, unknown>)[pk];
+              }
+            }
+            nextZones[k] = updated;
             changed = true;
           }
         }
@@ -2079,9 +2089,19 @@ function SylvanWorldApp({
           }
         }
         if (resetCount === 0) return prev;
+        const nextAutoPuddleWidths = { ...(prev.autoPuddleWidths ?? {}) };
+        for (const k of keys) {
+          const prefix = `auto_${k}_`;
+          for (const pid of Object.keys(nextAutoPuddleWidths)) {
+            if (pid.startsWith(prefix)) {
+              delete nextAutoPuddleWidths[pid];
+            }
+          }
+        }
         return {
           ...prev,
           zones: nextZones,
+          autoPuddleWidths: nextAutoPuddleWidths,
         };
       });
       stagePendingChange(["chunkTerrain:reset"], { rebuildWorld: true });
@@ -2140,6 +2160,19 @@ function SylvanWorldApp({
     engineRef.current?.focusZone(zoneKey);
   }, []);
 
+  const handleHighlightPuddle = useCallback(
+    (target: { x: number; z: number; width: number } | null) => {
+      engineRef.current?.setHighlightedPuddle(target);
+    },
+    []
+  );
+
+  const handleFocusPuddle = useCallback((x: number, z: number, width: number) => {
+    setCameraPreset("zone");
+    engineRef.current?.focusWorldPoint(x, z, width);
+    engineRef.current?.setHighlightedPuddle({ x, z, width });
+  }, []);
+
   const handleRegenerate = useCallback(() => {
     const nextSeed = Math.floor(1000 + Math.random() * 8999);
     const keep = worldStateRef.current.keepElementsInPlace;
@@ -2151,6 +2184,7 @@ function SylvanWorldApp({
         : null,
       removedAutoPaths: keep ? prev.removedAutoPaths : [],
       removedAutoRivers: keep ? prev.removedAutoRivers : [],
+      autoPuddleWidths: keep ? prev.autoPuddleWidths : {},
     }));
     stagePendingChange(["seed"], { rebuildWorld: true });
     if (keep) {
@@ -2777,6 +2811,9 @@ function SylvanWorldApp({
         onResetZoneTerrain={handleResetZoneTerrain}
         onApplyGridPreset={handleApplyGridPreset}
         onRandomizeBiomes={handleRandomizeBiomes}
+        autoPuddles={stats.autoPuddles}
+        onHighlightPuddle={handleHighlightPuddle}
+        onFocusPuddle={handleFocusPuddle}
         onFocusZone={handleFocusZone}
         onTransformDrawnBiome={handleTransformDrawnBiome}
         onClearPendingBiome={handleClearPendingBiome}

@@ -91,6 +91,15 @@ function sanitizeZones(
       clean.puddleDepthMin = cfg.puddleDepthMin;
     if (typeof cfg.puddleDepthMax === "number")
       clean.puddleDepthMax = cfg.puddleDepthMax;
+    if (
+      typeof cfg.puddleWidthScale === "number" &&
+      Number.isFinite(cfg.puddleWidthScale)
+    ) {
+      clean.puddleWidthScale = Math.max(
+        0.45,
+        Math.min(6.0, cfg.puddleWidthScale)
+      );
+    }
     out[k] = clean;
   }
   return out;
@@ -160,6 +169,17 @@ export function normalizeWorldState(raw: Partial<WorldState>): WorldState {
         : base.seed
       : null;
 
+  const autoPuddleWidths: Record<string, number> = {};
+  if (raw.autoPuddleWidths && typeof raw.autoPuddleWidths === "object") {
+    for (const [k, v] of Object.entries(raw.autoPuddleWidths)) {
+      if (typeof v === "number" && Number.isFinite(v)) {
+        autoPuddleWidths[k] = Number(
+          Math.max(2.2, Math.min(32.0, v)).toFixed(2)
+        );
+      }
+    }
+  }
+
   const merged: WorldState = {
     ...base,
     ...raw,
@@ -182,6 +202,7 @@ export function normalizeWorldState(raw: Partial<WorldState>): WorldState {
       Number.isFinite(raw.lilypadDensity)
         ? Math.max(0, Math.min(2, raw.lilypadDensity))
         : base.lilypadDensity,
+    autoPuddleWidths,
     separateSurfaceZones: Boolean(raw.separateSurfaceZones),
     terrainSubdiv:
       typeof raw.terrainSubdiv === "number" &&

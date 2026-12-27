@@ -68,6 +68,7 @@ import {
 import { isTauriRuntime, pickJsonProjectFile } from "../utils/fileIO";
 import { getZoneTerrainSegments } from "../engine/geometry";
 import {
+  AutoPuddleInfo,
   BiomeId,
   CameraPresetId,
   DockPosition,
@@ -169,12 +170,18 @@ interface ControlDockProps {
         | "puddleDepth"
         | "puddleDepthMin"
         | "puddleDepthMax"
+        | "puddleWidthScale"
       >
     >
   ) => void;
   onResetZoneTerrain: (zoneKeys: ZoneKey | ZoneKey[]) => void;
   onApplyGridPreset: (preset: GridPresetId) => void;
   onRandomizeBiomes: () => void;
+  autoPuddles: AutoPuddleInfo[];
+  onHighlightPuddle: (
+    target: { x: number; z: number; width: number } | null
+  ) => void;
+  onFocusPuddle: (x: number, z: number, width: number) => void;
   onFocusZone: (key: ZoneKey) => void;
   onTransformDrawnBiome: () => void;
   onClearPendingBiome: () => void;
@@ -318,6 +325,9 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   onResetZoneTerrain,
   onApplyGridPreset,
   onRandomizeBiomes,
+  autoPuddles,
+  onHighlightPuddle,
+  onFocusPuddle,
   onFocusZone,
   onTransformDrawnBiome,
   onClearPendingBiome,
@@ -422,7 +432,8 @@ export const ControlDock: React.FC<ControlDockProps> = ({
       cfg.mudCoverage !== undefined ||
       cfg.puddleDepth !== undefined ||
       cfg.puddleDepthMin !== undefined ||
-      cfg.puddleDepthMax !== undefined
+      cfg.puddleDepthMax !== undefined ||
+      cfg.puddleWidthScale !== undefined
   );
   const isChunkScope =
     terrainScope === "chunk" && targetZoneConfigs.length > 0;
@@ -3163,7 +3174,8 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                           z.mudCoverage !== undefined ||
                           z.puddleDepth !== undefined ||
                           z.puddleDepthMin !== undefined ||
-                          z.puddleDepthMax !== undefined)
+                          z.puddleDepthMax !== undefined ||
+                          z.puddleWidthScale !== undefined)
                     );
                     const biome = z ? BIOME_PRESETS[z.biome] : null;
                     return (
@@ -3625,6 +3637,348 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                           />
                         )}
                       </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Per-Selected-Chunk Basin / Puddle Width Sliders */}
+                {targetZoneConfigs.length > 0 && (() => {
+                  const customizedChunks = targetZoneConfigs.filter(
+                    (z) => z.puddleWidthScale !== undefined
+                  );
+                  return (
+                    <div
+                      style={{ backgroundColor: colors.nestedElementSurface }}
+                      className="rounded-[12px] p-2.5 flex flex-col gap-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="inline-flex items-center gap-1.5 min-w-0">
+                          <Waves
+                            className="w-3.5 h-3.5 shrink-0"
+                            style={{ color: colors.textPrimary }}
+                          />
+                          <span
+                            className="text-[11px] font-semibold truncate"
+                            style={{ color: colors.textPrimary }}
+                          >
+                            Chunk Basin / Puddle Width ·{" "}
+                            {targetZoneConfigs.length === 1
+                              ? `Chunk (${targetZoneConfigs[0].gx},${targetZoneConfigs[0].gz})`
+                              : `${targetZoneConfigs.length} Selected Chunks`}
+                          </span>
+                        </div>
+                        {customizedChunks.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateZoneTerrain(targetChunkKeys, {
+                                puddleWidthScale: undefined,
+                              })
+                            }
+                            title="Reset selected chunks to global basin/puddle width"
+                            aria-label="Reset selected chunk basin widths"
+                            style={{
+                              backgroundColor: colors.buttonTertiarySubtle,
+                              color: colors.buttonTertiaryText,
+                            }}
+                            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold cursor-pointer transition-opacity hover:opacity-90 shrink-0"
+                          >
+                            <RotateCcw className="w-2.5 h-2.5" />
+                            <span>Reset ({customizedChunks.length})</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div
+                        className={`grid ${
+                          isSideDock || targetZoneConfigs.length === 1
+                            ? "grid-cols-1 gap-2"
+                            : "grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-2"
+                        } max-h-40 overflow-y-auto pr-0.5`}
+                      >
+                        {targetZoneConfigs.map((z) => {
+                          const zKey = `${z.gx},${z.gz}` as ZoneKey;
+                          const biome =
+                            BIOME_PRESETS[z.biome] ?? BIOME_PRESETS.sylvan;
+                          const hasCustomWidth =
+                            z.puddleWidthScale !== undefined;
+                          const effScale =
+                            z.puddleWidthScale ?? state.craterRadiusScale;
+                          const approxMeters = effScale * 5.4;
+
+                          return (
+                            <div
+                              key={zKey}
+                              className="flex flex-col gap-1 min-w-0"
+                            >
+                              <div className="flex items-center justify-between gap-1.5 text-[11px] min-w-0">
+                                <div className="inline-flex items-center gap-1.5 min-w-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => onFocusZone(zKey)}
+                                    title={`Focus camera on Chunk (${z.gx},${z.gz})`}
+                                    aria-label={`Focus Chunk (${z.gx},${z.gz})`}
+                                    className="w-2.5 h-2.5 rounded-full shrink-0 cursor-pointer ring-1 ring-white/30"
+                                    style={{ backgroundColor: biome.swatch }}
+                                  />
+                                  <span
+                                    className="truncate font-medium"
+                                    style={{ color: colors.textSecondary }}
+                                    title={`Chunk (${z.gx},${z.gz}) · ${biome.name}`}
+                                  >
+                                    Chunk ({z.gx},{z.gz}) · {biome.shortName}
+                                    {hasCustomWidth ? " *" : ""}
+                                  </span>
+                                </div>
+                                <div className="inline-flex items-center gap-1 shrink-0">
+                                  {hasCustomWidth && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onUpdateZoneTerrain(zKey, {
+                                          puddleWidthScale: undefined,
+                                        })
+                                      }
+                                      title={`Reset Chunk (${z.gx},${z.gz}) width to global (${state.craterRadiusScale.toFixed(2)}×)`}
+                                      aria-label={`Reset Chunk (${z.gx},${z.gz}) basin width`}
+                                      style={{ color: colors.textSecondary }}
+                                      className="p-0.5 rounded hover:opacity-100 opacity-75 cursor-pointer"
+                                    >
+                                      <RotateCcw className="w-2.5 h-2.5" />
+                                    </button>
+                                  )}
+                                  <span
+                                    className="font-mono font-semibold tabular-nums whitespace-nowrap"
+                                    style={{ color: colors.textPrimary }}
+                                  >
+                                    {effScale.toFixed(2)}× (~
+                                    {approxMeters.toFixed(1)}m)
+                                  </span>
+                                </div>
+                              </div>
+                              <input
+                                type="range"
+                                className="sylvan-slider w-full"
+                                aria-label={`Chunk (${z.gx},${z.gz}) basin and puddle width`}
+                                min={0.45}
+                                max={6.0}
+                                step={0.05}
+                                value={effScale}
+                                onChange={(e) =>
+                                  onUpdateZoneTerrain(zKey, {
+                                    puddleWidthScale: Number(e.target.value),
+                                  })
+                                }
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Per-Auto-Puddle / Basin Width Sliders */}
+                {state.puddleMode !== "custom" && (() => {
+                  const visiblePuddles = isChunkScope
+                    ? autoPuddles.filter((p) =>
+                        targetChunkKeys.includes(p.zoneKey)
+                      )
+                    : autoPuddles;
+                  const multiZoneWorld = Object.keys(state.zones).length > 1;
+                  const widthOverrides = state.autoPuddleWidths ?? {};
+                  const customizedVisible = visiblePuddles.filter(
+                    (p) => widthOverrides[p.id] !== undefined
+                  );
+                  const targetLabel = isChunkScope
+                    ? targetChunkKeys.length > 1
+                      ? `${targetChunkKeys.length} Chunks`
+                      : `Chunk (${selectedCoord.gx},${selectedCoord.gz})`
+                    : "All Zones";
+
+                  return (
+                    <div
+                      style={{ backgroundColor: colors.nestedElementSurface }}
+                      className="rounded-[12px] p-2.5 flex flex-col gap-2"
+                      onMouseLeave={() => onHighlightPuddle(null)}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="inline-flex items-center gap-1.5 min-w-0">
+                          <Droplets
+                            className="w-3.5 h-3.5 shrink-0"
+                            style={{ color: colors.textPrimary }}
+                          />
+                          <span
+                            className="text-[11px] font-semibold truncate"
+                            style={{ color: colors.textPrimary }}
+                          >
+                            Auto Basins / Puddles Width · {targetLabel} (
+                            {visiblePuddles.length})
+                          </span>
+                        </div>
+                        {customizedVisible.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = { ...widthOverrides };
+                              for (const p of visiblePuddles) {
+                                delete next[p.id];
+                              }
+                              onHighlightPuddle(null);
+                              onUpdateState(
+                                { autoPuddleWidths: next },
+                                { rebuildWorld: true }
+                              );
+                            }}
+                            title="Reset visible auto basin/puddle widths to defaults"
+                            aria-label="Reset auto basin and puddle widths"
+                            style={{
+                              backgroundColor: colors.buttonTertiarySubtle,
+                              color: colors.buttonTertiaryText,
+                            }}
+                            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold cursor-pointer transition-opacity hover:opacity-90 shrink-0"
+                          >
+                            <RotateCcw className="w-2.5 h-2.5" />
+                            <span>Reset ({customizedVisible.length})</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {visiblePuddles.length === 0 ? (
+                        <p
+                          className="text-[10.5px] leading-snug"
+                          style={{ color: colors.textSecondary }}
+                        >
+                          No auto basins/puddles in {targetLabel.toLowerCase()}.
+                          Increase Pool Coverage and click Apply to generate them.
+                        </p>
+                      ) : (
+                        <div
+                          className={`grid ${
+                            isSideDock
+                              ? "grid-cols-1 gap-2"
+                              : "grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-2"
+                          } max-h-44 overflow-y-auto pr-0.5`}
+                        >
+                          {visiblePuddles.map((p) => {
+                            const hasOverride =
+                              typeof widthOverrides[p.id] === "number" &&
+                              Number.isFinite(widthOverrides[p.id]);
+                            const effWidth = hasOverride
+                              ? widthOverrides[p.id]
+                              : p.width;
+                            const biomePreset =
+                              BIOME_PRESETS[p.biome] ?? BIOME_PRESETS.sylvan;
+                            const puddleLabel = `${biomePreset.puddleLabel} #${
+                              p.indexInZone + 1
+                            }`;
+                            const zoneTag =
+                              !isChunkScope && multiZoneWorld
+                                ? ` (${p.zoneKey})`
+                                : isChunkScope && targetChunkKeys.length > 1
+                                ? ` (${p.zoneKey})`
+                                : "";
+
+                            return (
+                              <div
+                                key={p.id}
+                                className="flex flex-col gap-1 min-w-0"
+                                onMouseEnter={() =>
+                                  onHighlightPuddle({
+                                    x: p.x,
+                                    z: p.z,
+                                    width: effWidth,
+                                  })
+                                }
+                              >
+                                <div className="flex items-center justify-between gap-1.5 text-[11px] min-w-0">
+                                  <div className="inline-flex items-center gap-1 min-w-0">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onFocusPuddle(p.x, p.z, effWidth)
+                                      }
+                                      title={`Focus camera on ${puddleLabel}${zoneTag}`}
+                                      aria-label={`Focus ${puddleLabel}${zoneTag}`}
+                                      style={{ color: colors.textSecondary }}
+                                      className="p-0.5 rounded hover:opacity-100 opacity-75 cursor-pointer shrink-0"
+                                    >
+                                      <Crosshair className="w-3 h-3" />
+                                    </button>
+                                    <span
+                                      className="truncate font-medium"
+                                      style={{ color: colors.textSecondary }}
+                                      title={`${puddleLabel}${zoneTag}`}
+                                    >
+                                      {puddleLabel}
+                                      {zoneTag}
+                                      {hasOverride ? " *" : ""}
+                                    </span>
+                                  </div>
+                                  <div className="inline-flex items-center gap-1 shrink-0">
+                                    {hasOverride && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const next = { ...widthOverrides };
+                                          delete next[p.id];
+                                          onHighlightPuddle({
+                                            x: p.x,
+                                            z: p.z,
+                                            width: p.defaultWidth,
+                                          });
+                                          onUpdateState(
+                                            { autoPuddleWidths: next },
+                                            { rebuildWorld: true }
+                                          );
+                                        }}
+                                        title={`Reset ${puddleLabel} width to ${p.defaultWidth.toFixed(1)}m`}
+                                        aria-label={`Reset ${puddleLabel} width`}
+                                        style={{ color: colors.textSecondary }}
+                                        className="p-0.5 rounded hover:opacity-100 opacity-75 cursor-pointer"
+                                      >
+                                        <RotateCcw className="w-2.5 h-2.5" />
+                                      </button>
+                                    )}
+                                    <span
+                                      className="font-mono font-semibold tabular-nums whitespace-nowrap"
+                                      style={{ color: colors.textPrimary }}
+                                    >
+                                      {effWidth.toFixed(1)}m
+                                    </span>
+                                  </div>
+                                </div>
+                                <input
+                                  type="range"
+                                  className="sylvan-slider w-full"
+                                  aria-label={`${puddleLabel}${zoneTag} basin and puddle width`}
+                                  min={2.2}
+                                  max={32.0}
+                                  step={0.2}
+                                  value={effWidth}
+                                  onChange={(e) => {
+                                    const nextW = Number(e.target.value);
+                                    onHighlightPuddle({
+                                      x: p.x,
+                                      z: p.z,
+                                      width: nextW,
+                                    });
+                                    onUpdateState(
+                                      {
+                                        autoPuddleWidths: {
+                                          ...widthOverrides,
+                                          [p.id]: nextW,
+                                        },
+                                      },
+                                      { rebuildWorld: true }
+                                    );
+                                  }}
+                                />
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   );
                 })()}

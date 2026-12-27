@@ -255,6 +255,8 @@ export class ForestSceneEngine {
   private pendingBiomePreviewGroup: THREE.Group;
   private activeStrokePreviewGroup: THREE.Group;
   private brushCursorLine: THREE.LineLoop | null = null;
+  private puddleOuterHighlightLine: THREE.LineLoop | null = null;
+  private puddleInnerHighlightLine: THREE.LineLoop | null = null;
   private isDrawingStroke = false;
   private activeSculptTargetY = 0;
   private activeStrokePoints: BrushPoint[] = [];
@@ -728,6 +730,77 @@ export class ForestSceneEngine {
     _targetCamPos.set(zc.x + 24, h + 18, zc.z + 26);
     _targetCtrlPos.set(zc.x, h + 1.8, zc.z);
     this.camTransitionActive = true;
+  }
+
+  public focusWorldPoint(x: number, z: number, width = 10): void {
+    const h = this.evaluator.getTerrainHeight(x, z);
+    const dist = Math.max(10, Math.min(34, width * 1.45 + 6));
+    _targetCamPos.set(x + dist * 0.72, h + dist * 0.78, z + dist * 0.76);
+    _targetCtrlPos.set(x, h + 0.6, z);
+    this.camTransitionActive = true;
+  }
+
+  public setHighlightedPuddle(
+    target: { x: number; z: number; width: number } | null
+  ): void {
+    if (!target) {
+      if (this.puddleOuterHighlightLine) {
+        this.puddleOuterHighlightLine.visible = false;
+      }
+      if (this.puddleInnerHighlightLine) {
+        this.puddleInnerHighlightLine.visible = false;
+      }
+      return;
+    }
+
+    const outerR = Math.max(1.1, Math.min(16.0, target.width * 0.5));
+    const innerR = outerR / 1.56;
+    const segs = 44;
+
+    const buildRingPts = (radius: number, yOffset: number): THREE.Vector3[] => {
+      const pts: THREE.Vector3[] = [];
+      for (let i = 0; i < segs; i++) {
+        const ang = (i / segs) * Math.PI * 2;
+        const rx = target.x + Math.cos(ang) * radius;
+        const rz = target.z + Math.sin(ang) * radius;
+        const ry = this.evaluator.getTerrainHeight(rx, rz) + yOffset;
+        pts.push(new THREE.Vector3(rx, ry, rz));
+      }
+      return pts;
+    };
+
+    const outerPts = buildRingPts(outerR, 0.34);
+    const innerPts = buildRingPts(innerR, 0.38);
+
+    if (!this.puddleOuterHighlightLine) {
+      const geo = new THREE.BufferGeometry().setFromPoints(outerPts);
+      const mat = new THREE.LineBasicMaterial({
+        color: new THREE.Color("#38bdf8"),
+        transparent: true,
+        opacity: 0.95,
+      });
+      this.puddleOuterHighlightLine = new THREE.LineLoop(geo, mat);
+      this.puddleOuterHighlightLine.name = "Puddle_Basin_Highlight_Outer";
+      this.previewGroup.add(this.puddleOuterHighlightLine);
+    } else {
+      this.puddleOuterHighlightLine.geometry.setFromPoints(outerPts);
+      this.puddleOuterHighlightLine.visible = true;
+    }
+
+    if (!this.puddleInnerHighlightLine) {
+      const geo = new THREE.BufferGeometry().setFromPoints(innerPts);
+      const mat = new THREE.LineBasicMaterial({
+        color: new THREE.Color("#e0f2fe"),
+        transparent: true,
+        opacity: 0.85,
+      });
+      this.puddleInnerHighlightLine = new THREE.LineLoop(geo, mat);
+      this.puddleInnerHighlightLine.name = "Puddle_Basin_Highlight_Inner";
+      this.previewGroup.add(this.puddleInnerHighlightLine);
+    } else {
+      this.puddleInnerHighlightLine.geometry.setFromPoints(innerPts);
+      this.puddleInnerHighlightLine.visible = true;
+    }
   }
 
   public applyProceduralMaterialStyle(
@@ -2330,7 +2403,12 @@ export class ForestSceneEngine {
         return false;
       };
 
-      // Local puddles overlapping this zone (puddles in neighboring zones stay > craterR + 4.8m away)
+      // Local puddles overlapping this zone
+      const zonePuddleFootprints = this.evaluator.allPuddleFootprints.filter(
+        (s) =>
+          Math.abs(s.x - zc.x) < halfZone + s.baseCraterR + 2.5 &&
+          Math.abs(s.z - zc.z) < halfZone + s.baseCraterR + 2.5
+      );
       const zonePuddles = this.evaluator.puddleSites.filter(
         (s) =>
           Math.abs(s.x - zc.x) < halfZone + s.craterR + 2.5 &&
@@ -2365,20 +2443,19 @@ export class ForestSceneEngine {
         const x = zc.x + (treeRng() - 0.5) * halfLimit * 2;
         const z = zc.z + (treeRng() - 0.5) * halfLimit * 2;
 
-        if (this.evaluator.isObjectRemoved("tree", x, z)) continue;
         if (this.evaluator.isInsideLandformCrater(x, z, 1.5)) continue;
         if (this.evaluator.isOnMountain(x, z, 1.2)) continue;
         if (zone.gx === 0 && zone.gz === 0 && Math.hypot(x, z) < 5.2) continue;
-        if (this.evaluator.isInRiver(x, z, 1.6)) continue;
+        if (this.evaluator.isInRiver(x, z, 1.6, true)) continue;
         if (this.evaluator.isInDrawnWater(x, z, 1.5)) continue;
 
-        const { distPath } = this.evaluator.getTerrainFeatures(x, z);
-        if (distPath < this.state.pathWidth * 0.5 + 1.75) continue;
+        const { rawDistPath } = this.evaluator.getTerrainFeatures(x, z);
+        if (rawDistPath < this.state.pathWidth * 0.5 + 1.75) continue;
 
         let nearPuddle = false;
-        for (let i = 0; i < zonePuddles.length; i++) {
-          const s = zonePuddles[i];
-          if (Math.hypot(x - s.x, z - s.z) < s.craterR + 2.0) {
+        for (let i = 0; i < zonePuddleFootprints.length; i++) {
+          const s = zonePuddleFootprints[i];
+          if (Math.hypot(x - s.x, z - s.z) < s.baseCraterR + 2.0) {
             nearPuddle = true;
             break;
           }
@@ -2446,6 +2523,19 @@ export class ForestSceneEngine {
         const barkColor = new THREE.Color(localBiome.barkTint);
         barkColor.offsetHSL(0, 0, (treeRng() - 0.5) * 0.07);
 
+        // Filter removed trees or trees swallowed by widened puddles AFTER RNG & slot consumption
+        // so erasing trees never spawns replacement trees or shifts other trees.
+        if (this.evaluator.isObjectRemoved("tree", x, z, 0.45)) continue;
+        let inWidenedPuddle = false;
+        for (let i = 0; i < zonePuddles.length; i++) {
+          const s = zonePuddles[i];
+          if (Math.hypot(x - s.x, z - s.z) < s.craterR + 1.8) {
+            inWidenedPuddle = true;
+            break;
+          }
+        }
+        if (inWidenedPuddle) continue;
+
         const bucket = this.getOrCreateBiomeBucket(localBiome.id);
         const rec: TreeRecord = {
           x,
@@ -2490,7 +2580,6 @@ export class ForestSceneEngine {
           const x = zc.x + (cactusRng() - 0.5) * (halfLimit - 1.0) * 2;
           const z = zc.z + (cactusRng() - 0.5) * (halfLimit - 1.0) * 2;
 
-          if (this.evaluator.isObjectRemoved("tree", x, z)) continue;
           if (this.evaluator.isInsideLandformCrater(x, z, 1.4)) continue;
           if (this.evaluator.isOnMountain(x, z, 1.2)) continue;
           const localBiome = this.evaluator.getDominantBiomeAt(x, z);
@@ -2500,16 +2589,16 @@ export class ForestSceneEngine {
 
           if (zone.gx === 0 && zone.gz === 0 && Math.hypot(x, z) < 4.5)
             continue;
-          if (this.evaluator.isInRiver(x, z, 1.3)) continue;
+          if (this.evaluator.isInRiver(x, z, 1.3, true)) continue;
           if (this.evaluator.isInDrawnWater(x, z, 1.2)) continue;
 
-          const { distPath } = this.evaluator.getTerrainFeatures(x, z);
-          if (distPath < this.state.pathWidth * 0.5 + 1.4) continue;
+          const { rawDistPath } = this.evaluator.getTerrainFeatures(x, z);
+          if (rawDistPath < this.state.pathWidth * 0.5 + 1.4) continue;
 
           let nearPool = false;
-          for (let i = 0; i < zonePuddles.length; i++) {
-            const s = zonePuddles[i];
-            if (Math.hypot(x - s.x, z - s.z) < s.craterR + 1.5) {
+          for (let i = 0; i < zonePuddleFootprints.length; i++) {
+            const s = zonePuddleFootprints[i];
+            if (Math.hypot(x - s.x, z - s.z) < s.baseCraterR + 1.5) {
               nearPool = true;
               break;
             }
@@ -2528,18 +2617,35 @@ export class ForestSceneEngine {
             (cactusRng() - 0.5) * 0.08,
             (cactusRng() - 0.5) * 0.09
           );
+          const cSx = cScale * (0.88 + cactusRng() * 0.24);
+          const cSy = cScale * (0.85 + cactusRng() * 0.38);
+          const cSz = cScale * (0.88 + cactusRng() * 0.24);
+          const cRotY = cactusRng() * Math.PI * 2;
+          const cLeanX = (cactusRng() - 0.5) * 0.06;
+          const cLeanZ = (cactusRng() - 0.5) * 0.06;
+
+          if (this.evaluator.isObjectRemoved("tree", x, z, 0.45)) continue;
+          let inWidenedPool = false;
+          for (let i = 0; i < zonePuddles.length; i++) {
+            const s = zonePuddles[i];
+            if (Math.hypot(x - s.x, z - s.z) < s.craterR + 1.3) {
+              inWidenedPool = true;
+              break;
+            }
+          }
+          if (inWidenedPool) continue;
 
           const bucket = this.getOrCreateBiomeBucket(localBiome.id);
           bucket.cactusRecords.push({
             x,
             y: this.evaluator.getTerrainHeight(x, z) - 0.06,
             z,
-            sx: cScale * (0.88 + cactusRng() * 0.24),
-            sy: cScale * (0.85 + cactusRng() * 0.38),
-            sz: cScale * (0.88 + cactusRng() * 0.24),
-            rotY: cactusRng() * Math.PI * 2,
-            leanX: (cactusRng() - 0.5) * 0.06,
-            leanZ: (cactusRng() - 0.5) * 0.06,
+            sx: cSx,
+            sy: cSy,
+            sz: cSz,
+            rotY: cRotY,
+            leanX: cLeanX,
+            leanZ: cLeanZ,
             color: cactusColor,
           });
         }
@@ -2562,14 +2668,13 @@ export class ForestSceneEngine {
         const x = zc.x + (rockRng() - 0.5) * (halfLimit - 1.2) * 2;
         const z = zc.z + (rockRng() - 0.5) * (halfLimit - 1.2) * 2;
 
-        if (this.evaluator.isObjectRemoved("stone", x, z)) continue;
-        if (this.evaluator.isInRiver(x, z, 0.9)) continue;
+        if (this.evaluator.isInRiver(x, z, 0.9, true)) continue;
         if (this.evaluator.isInDrawnWater(x, z, 0.9)) continue;
 
         let tooClose = false;
-        for (let i = 0; i < zonePuddles.length; i++) {
-          const s = zonePuddles[i];
-          if (Math.hypot(x - s.x, z - s.z) < s.craterR + 1.1) {
+        for (let i = 0; i < zonePuddleFootprints.length; i++) {
+          const s = zonePuddleFootprints[i];
+          if (Math.hypot(x - s.x, z - s.z) < s.baseCraterR + 1.1) {
             tooClose = true;
             break;
           }
@@ -2577,8 +2682,8 @@ export class ForestSceneEngine {
         if (tooClose) continue;
         if (hasObstacleWithin(x, z, 1.35, false)) continue;
 
-        const { pathMask } = this.evaluator.getTerrainFeatures(x, z);
-        if (pathMask > 0.62) continue;
+        const { rawPathMask } = this.evaluator.getTerrainFeatures(x, z);
+        if (rawPathMask > 0.62) continue;
 
         const localBiome = this.evaluator.getDominantBiomeAt(x, z);
         const stoneType = pickBiomeStoneType(localBiome, rockRng());
@@ -2611,6 +2716,43 @@ export class ForestSceneEngine {
           (rockRng() - 0.5) * 0.04,
           (rockRng() - 0.5) * 0.08
         );
+        const rSx =
+          rScale *
+          (stoneType === "sandstone"
+            ? 1.08 + rockRng() * 0.35
+            : isTall
+            ? 0.85 + rockRng() * 0.32
+            : 0.85 + rockRng() * 0.45);
+        const rSy =
+          rScale *
+          (stoneType === "slate"
+            ? localBiome.id === "swamp" || localBiome.id === "muddy"
+              ? 0.46 + rockRng() * 0.24
+              : 0.55 + rockRng() * 0.3
+            : isTall
+            ? 0.95 + rockRng() * 0.6
+            : 0.65 + rockRng() * 0.35);
+        const rSz =
+          rScale * (isTall ? 0.85 + rockRng() * 0.32 : 0.85 + rockRng() * 0.45);
+        const rRotY = rockRng() * Math.PI * 2;
+        const rRotX = isTall
+          ? (rockRng() - 0.5) * 0.08
+          : (rockRng() - 0.5) * 0.22;
+        const rRotZ = isTall
+          ? (rockRng() - 0.5) * 0.08
+          : (rockRng() - 0.5) * 0.22;
+        zoneRocks++;
+
+        if (this.evaluator.isObjectRemoved("stone", x, z, 0.35)) continue;
+        let inWidenedPool = false;
+        for (let i = 0; i < zonePuddles.length; i++) {
+          const s = zonePuddles[i];
+          if (Math.hypot(x - s.x, z - s.z) < s.craterR + 0.9) {
+            inWidenedPool = true;
+            break;
+          }
+        }
+        if (inWidenedPool) continue;
 
         const bucket = this.getOrCreateBiomeBucket(localBiome.id);
         bucket.stoneRecords[stoneType].push({
@@ -2619,29 +2761,14 @@ export class ForestSceneEngine {
             this.evaluator.getTerrainHeight(x, z) -
             (isTall ? 0.14 : 0.08 * rScale),
           z,
-          sx:
-            rScale *
-            (stoneType === "sandstone"
-              ? 1.08 + rockRng() * 0.35
-              : isTall
-              ? 0.85 + rockRng() * 0.32
-              : 0.85 + rockRng() * 0.45),
-          sy:
-            rScale *
-            (stoneType === "slate"
-              ? localBiome.id === "swamp" || localBiome.id === "muddy"
-                ? 0.46 + rockRng() * 0.24
-                : 0.55 + rockRng() * 0.3
-              : isTall
-              ? 0.95 + rockRng() * 0.6
-              : 0.65 + rockRng() * 0.35),
-          sz: rScale * (isTall ? 0.85 + rockRng() * 0.32 : 0.85 + rockRng() * 0.45),
-          rotY: rockRng() * Math.PI * 2,
-          rotX: isTall ? (rockRng() - 0.5) * 0.08 : (rockRng() - 0.5) * 0.22,
-          rotZ: isTall ? (rockRng() - 0.5) * 0.08 : (rockRng() - 0.5) * 0.22,
+          sx: rSx,
+          sy: rSy,
+          sz: rSz,
+          rotY: rRotY,
+          rotX: rRotX,
+          rotZ: rRotZ,
           color: rockColor,
         });
-        zoneRocks++;
       }
     });
 
@@ -3069,6 +3196,20 @@ export class ForestSceneEngine {
       lilypadCount: totalLilypads,
       rockCount: totalRocks,
       puddleCount: this.evaluator.puddleSites.length,
+      autoPuddles: this.evaluator.puddleSites
+        .filter((s) => s.isAuto)
+        .map((s) => ({
+          id: s.id,
+          indexInZone: s.indexInZone,
+          zoneKey: s.zoneKey,
+          biome: s.biome,
+          x: s.x,
+          z: s.z,
+          width: Number((s.craterR * 2).toFixed(2)),
+          defaultWidth: Number((s.baseCraterR * 2).toFixed(2)),
+          puddleWidth: Number((s.halfSide * 2).toFixed(2)),
+          depth: Number(s.depth.toFixed(2)),
+        })),
       worldWidth: Math.round(b.width),
       worldDepth: Math.round(b.depth),
     });
