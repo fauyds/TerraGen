@@ -15,6 +15,7 @@ import {
   BrushCircle,
   BrushPoint,
   CameraPresetId,
+  ExportProgressCallback,
   ExportTextureQualitySettings,
   GraphicsQuality,
   LightingPresetId,
@@ -1006,7 +1007,9 @@ export class ForestSceneEngine {
   }
 
   public async exportGLB(
-    textureQuality: ExportTextureQualitySettings = DEFAULT_EXPORT_TEXTURE_QUALITY
+    textureQuality: ExportTextureQualitySettings = DEFAULT_EXPORT_TEXTURE_QUALITY,
+    onProgress?: ExportProgressCallback,
+    signal?: AbortSignal
   ): Promise<{ filename: string; cancelled: boolean }> {
     return exportSceneGLB({
       seed: this.state.seed,
@@ -1016,11 +1019,15 @@ export class ForestSceneEngine {
       evaluator: this.evaluator,
       textureQuality,
       separateSurfaceZones: this.state.separateSurfaceZones,
+      onProgress,
+      signal,
     });
   }
 
   public async exportFBX(
-    textureQuality: ExportTextureQualitySettings = DEFAULT_EXPORT_TEXTURE_QUALITY
+    textureQuality: ExportTextureQualitySettings = DEFAULT_EXPORT_TEXTURE_QUALITY,
+    onProgress?: ExportProgressCallback,
+    signal?: AbortSignal
   ): Promise<{
     filename: string;
     meshCount: number;
@@ -1034,11 +1041,15 @@ export class ForestSceneEngine {
       evaluator: this.evaluator,
       textureQuality,
       separateSurfaceZones: this.state.separateSurfaceZones,
+      onProgress,
+      signal,
     });
   }
 
   public async exportTexturesZip(
-    textureQuality: ExportTextureQualitySettings = DEFAULT_EXPORT_TEXTURE_QUALITY
+    textureQuality: ExportTextureQualitySettings = DEFAULT_EXPORT_TEXTURE_QUALITY,
+    onProgress?: ExportProgressCallback,
+    signal?: AbortSignal
   ): Promise<{
     filename: string;
     count: number;
@@ -1052,11 +1063,15 @@ export class ForestSceneEngine {
       evaluator: this.evaluator,
       textureQuality,
       separateSurfaceZones: this.state.separateSurfaceZones,
+      onProgress,
+      signal,
     });
   }
 
   public async exportMaterialsMat(
-    textureQuality: ExportTextureQualitySettings = DEFAULT_EXPORT_TEXTURE_QUALITY
+    textureQuality: ExportTextureQualitySettings = DEFAULT_EXPORT_TEXTURE_QUALITY,
+    onProgress?: ExportProgressCallback,
+    signal?: AbortSignal
   ): Promise<{
     filename: string;
     materialCount: number;
@@ -1071,6 +1086,8 @@ export class ForestSceneEngine {
       evaluator: this.evaluator,
       textureQuality,
       separateSurfaceZones: this.state.separateSurfaceZones,
+      onProgress,
+      signal,
     });
   }
 

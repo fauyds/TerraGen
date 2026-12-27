@@ -1120,14 +1120,13 @@ function extractTiledImageSampler(
   };
 }
 
-export function createZoneTerrainTexture(
+function prepareZoneTerrainBaker(
   evaluator: TerrainEvaluator,
   zone: ZoneConfig,
-  anisotropy: number,
   customTerrain: HTMLCanvasElement | null,
   customPath: HTMLCanvasElement | null,
   forcedSize?: number
-): THREE.CanvasTexture {
+) {
   const zoneCount = evaluator.activeZones.length;
   const size =
     forcedSize !== undefined
@@ -1237,7 +1236,7 @@ export function createZoneTerrainTexture(
   const landformCol = new THREE.Color();
   const scratch = new THREE.Color();
 
-  for (let py = 0; py < size; py++) {
+  const renderRow = (py: number) => {
     const v = py / (size - 1);
     const worldZ = minZ + v * ZONE_SIZE;
 
@@ -1628,9 +1627,37 @@ export function createZoneTerrainTexture(
       data[idx + 2] = Math.round(tmp.b * 255);
       data[idx + 3] = 255;
     }
-  }
+  };
 
-  ctx.putImageData(img, 0, 0);
+  return {
+    size,
+    renderRow,
+    finalizeCanvas: (): HTMLCanvasElement => {
+      ctx.putImageData(img, 0, 0);
+      return canvas;
+    },
+  };
+}
+
+export function createZoneTerrainTexture(
+  evaluator: TerrainEvaluator,
+  zone: ZoneConfig,
+  anisotropy: number,
+  customTerrain: HTMLCanvasElement | null,
+  customPath: HTMLCanvasElement | null,
+  forcedSize?: number
+): THREE.CanvasTexture {
+  const baker = prepareZoneTerrainBaker(
+    evaluator,
+    zone,
+    customTerrain,
+    customPath,
+    forcedSize
+  );
+  for (let py = 0; py < baker.size; py++) {
+    baker.renderRow(py);
+  }
+  const canvas = baker.finalizeCanvas();
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
@@ -1638,6 +1665,42 @@ export function createZoneTerrainTexture(
   tex.anisotropy = anisotropy;
   tex.needsUpdate = true;
   return tex;
+}
+
+export async function createZoneTerrainCanvasAsync(
+  evaluator: TerrainEvaluator,
+  zone: ZoneConfig,
+  customTerrain: HTMLCanvasElement | null,
+  customPath: HTMLCanvasElement | null,
+  forcedSize: number,
+  onRowProgress?: (fraction: number) => void,
+  signal?: AbortSignal
+): Promise<HTMLCanvasElement> {
+  const baker = prepareZoneTerrainBaker(
+    evaluator,
+    zone,
+    customTerrain,
+    customPath,
+    forcedSize
+  );
+  let lastYield = performance.now();
+  for (let py = 0; py < baker.size; py++) {
+    if (signal?.aborted) {
+      throw new DOMException("Export cancelled", "AbortError");
+    }
+    baker.renderRow(py);
+    const now = performance.now();
+    if (now - lastYield >= 14) {
+      onRowProgress?.((py + 1) / baker.size);
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      lastYield = performance.now();
+    }
+  }
+  if (signal?.aborted) {
+    throw new DOMException("Export cancelled", "AbortError");
+  }
+  onRowProgress?.(1);
+  return baker.finalizeCanvas();
 }
 
 export function synthesizeProceduralMaterial(

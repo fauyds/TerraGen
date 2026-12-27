@@ -5,6 +5,7 @@ import {
   Compass,
   Focus,
   Globe,
+  Loader2,
   Lock,
   Moon,
   RefreshCw,
@@ -13,6 +14,7 @@ import {
   Sun,
   Trees,
   Unlock,
+  X,
 } from "lucide-react";
 import { ControlDock, DockTab } from "./components/ControlDock";
 import {
@@ -49,6 +51,7 @@ import {
   BrushPoint,
   CameraPresetId,
   DockPosition,
+  ExportProgress,
   ExportTextureQualitySettings,
   GridPresetId,
   LandformFeature,
@@ -333,6 +336,11 @@ function SylvanWorldApp({
   const rebuildTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const autosaveTimerRef = useRef<number | null>(null);
+  const exportAbortRef = useRef<AbortController | null>(null);
+  const [exportProgress, setExportProgress] = useState<ExportProgress | null>(
+    null
+  );
+  const [exportCancelling, setExportCancelling] = useState(false);
 
   const [worldState, setWorldState] = useState<WorldState>(
     () => initialDraft?.state ?? createInitialWorldState()
@@ -1855,6 +1863,10 @@ function SylvanWorldApp({
 
   const handleExportProjectJson = useCallback(
     (name: string) => {
+      if (exportAbortRef.current) {
+        showToast("An export is already in progress");
+        return;
+      }
       if (hasStagedPendingWork()) {
         applyPendingChanges({ silent: true });
       }
@@ -1864,8 +1876,18 @@ function SylvanWorldApp({
         preset: cameraPresetRef.current,
       };
       const customMaterials = engineRef.current?.exportCustomMaterials();
+      const controller = new AbortController();
+      exportAbortRef.current = controller;
+      setExportCancelling(false);
+      setExportProgress({
+        format: "JSON",
+        percent: 25,
+        stage: "Packaging project JSON",
+        detail: name.trim() || `Seed #${worldStateRef.current.seed}`,
+      });
       void (async () => {
         try {
+          await new Promise<void>((r) => setTimeout(r, 0));
           const { filename, cancelled } = await exportProjectJson(
             name,
             worldStateRef.current,
@@ -1876,12 +1898,23 @@ function SylvanWorldApp({
           if (cancelled) {
             showToast("JSON export cancelled");
           } else {
+            setExportProgress({
+              format: "JSON",
+              percent: 100,
+              stage: "Export complete",
+              detail: filename,
+            });
+            await new Promise<void>((r) => setTimeout(r, 180));
             showToast(`Saved ${filename}`);
           }
         } catch (err) {
           showToast(
             `JSON export failed: ${err instanceof Error ? err.message : "error"}`
           );
+        } finally {
+          exportAbortRef.current = null;
+          setExportCancelling(false);
+          setExportProgress(null);
         }
       })();
     },
@@ -2224,38 +2257,86 @@ function SylvanWorldApp({
     showToast("Restored default procedural materials");
   }, [scheduleAutosave, showToast]);
 
+  const handleCancelExport = useCallback(() => {
+    if (exportAbortRef.current) {
+      setExportCancelling(true);
+      exportAbortRef.current.abort();
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      exportAbortRef.current?.abort();
+    };
+  }, []);
+
   const handleExportGLB = useCallback(async () => {
     if (!engineRef.current) return;
+    if (exportAbortRef.current) {
+      showToast("An export is already in progress");
+      return;
+    }
     if (hasStagedPendingWork()) {
       applyPendingChanges({ silent: true });
     }
-    showToast(
-      `Exporting .GLB (${exportQuality.terrain}px terrain)...`,
-      6000
-    );
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
+    setExportCancelling(false);
+    setExportProgress({
+      format: "GLB",
+      percent: 1,
+      stage: "Preparing .GLB export",
+      detail: `${exportQuality.terrain}px terrain textures`,
+    });
     try {
-      const { filename, cancelled } =
-        await engineRef.current.exportGLB(exportQuality);
+      const { filename, cancelled } = await engineRef.current.exportGLB(
+        exportQuality,
+        (progress) => setExportProgress(progress),
+        controller.signal
+      );
+      if (!cancelled) {
+        await new Promise<void>((r) => setTimeout(r, 220));
+      }
       showToast(cancelled ? "GLB export cancelled" : `Exported ${filename}`);
     } catch (err) {
       showToast(
         `GLB export failed: ${err instanceof Error ? err.message : "error"}`
       );
+    } finally {
+      exportAbortRef.current = null;
+      setExportCancelling(false);
+      setExportProgress(null);
     }
   }, [applyPendingChanges, exportQuality, hasStagedPendingWork, showToast]);
 
   const handleExportFBX = useCallback(async () => {
     if (!engineRef.current) return;
+    if (exportAbortRef.current) {
+      showToast("An export is already in progress");
+      return;
+    }
     if (hasStagedPendingWork()) {
       applyPendingChanges({ silent: true });
     }
-    showToast(
-      `Building .FBX 7.4 (${exportQuality.terrain}px terrain)...`,
-      6000
-    );
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
+    setExportCancelling(false);
+    setExportProgress({
+      format: "FBX",
+      percent: 1,
+      stage: "Preparing .FBX 7.4 export",
+      detail: `${exportQuality.terrain}px terrain textures`,
+    });
     try {
       const { filename, meshCount, cancelled } =
-        await engineRef.current.exportFBX(exportQuality);
+        await engineRef.current.exportFBX(
+          exportQuality,
+          (progress) => setExportProgress(progress),
+          controller.signal
+        );
+      if (!cancelled) {
+        await new Promise<void>((r) => setTimeout(r, 220));
+      }
       showToast(
         cancelled
           ? "FBX export cancelled"
@@ -2265,21 +2346,41 @@ function SylvanWorldApp({
       showToast(
         `FBX export failed: ${err instanceof Error ? err.message : "error"}`
       );
+    } finally {
+      exportAbortRef.current = null;
+      setExportCancelling(false);
+      setExportProgress(null);
     }
   }, [applyPendingChanges, exportQuality, hasStagedPendingWork, showToast]);
 
   const handleExportMat = useCallback(async () => {
     if (!engineRef.current) return;
+    if (exportAbortRef.current) {
+      showToast("An export is already in progress");
+      return;
+    }
     if (hasStagedPendingWork()) {
       applyPendingChanges({ silent: true });
     }
-    showToast(
-      `Exporting Unity .MAT + assigned textures (${exportQuality.terrain}px terrain)...`,
-      6000
-    );
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
+    setExportCancelling(false);
+    setExportProgress({
+      format: "MAT",
+      percent: 1,
+      stage: "Preparing Unity .MAT package",
+      detail: `${exportQuality.terrain}px terrain textures`,
+    });
     try {
       const { filename, materialCount, textureCount, cancelled } =
-        await engineRef.current.exportMaterialsMat(exportQuality);
+        await engineRef.current.exportMaterialsMat(
+          exportQuality,
+          (progress) => setExportProgress(progress),
+          controller.signal
+        );
+      if (!cancelled) {
+        await new Promise<void>((r) => setTimeout(r, 220));
+      }
       showToast(
         cancelled
           ? ".MAT export cancelled"
@@ -2289,21 +2390,41 @@ function SylvanWorldApp({
       showToast(
         `.MAT export failed: ${err instanceof Error ? err.message : "error"}`
       );
+    } finally {
+      exportAbortRef.current = null;
+      setExportCancelling(false);
+      setExportProgress(null);
     }
   }, [applyPendingChanges, exportQuality, hasStagedPendingWork, showToast]);
 
   const handleExportZip = useCallback(async () => {
     if (!engineRef.current) return;
+    if (exportAbortRef.current) {
+      showToast("An export is already in progress");
+      return;
+    }
     if (hasStagedPendingWork()) {
       applyPendingChanges({ silent: true });
     }
-    showToast(
-      `Packaging PNG textures (${exportQuality.terrain}px terrain)...`,
-      6000
-    );
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
+    setExportCancelling(false);
+    setExportProgress({
+      format: "ZIP",
+      percent: 1,
+      stage: "Preparing texture package",
+      detail: `${exportQuality.terrain}px terrain textures`,
+    });
     try {
       const { filename, count, cancelled } =
-        await engineRef.current.exportTexturesZip(exportQuality);
+        await engineRef.current.exportTexturesZip(
+          exportQuality,
+          (progress) => setExportProgress(progress),
+          controller.signal
+        );
+      if (!cancelled) {
+        await new Promise<void>((r) => setTimeout(r, 220));
+      }
       showToast(
         cancelled
           ? "ZIP export cancelled"
@@ -2313,6 +2434,10 @@ function SylvanWorldApp({
       showToast(
         `ZIP export failed: ${err instanceof Error ? err.message : "error"}`
       );
+    } finally {
+      exportAbortRef.current = null;
+      setExportCancelling(false);
+      setExportProgress(null);
     }
   }, [applyPendingChanges, exportQuality, hasStagedPendingWork, showToast]);
 
@@ -2860,7 +2985,103 @@ function SylvanWorldApp({
         onExportZip={handleExportZip}
         exportQuality={exportQuality}
         onExportQualityChange={setExportQuality}
+        exportProgress={exportProgress}
       />
+
+      {/* Export Loading Bar Overlay */}
+      {exportProgress && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Exporting ${exportProgress.format}`}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/45 backdrop-blur-[2px]"
+        >
+          <div
+            style={{
+              backgroundColor: colors.cardSurface,
+              color: colors.textPrimary,
+              border: `1px solid ${colors.hairline}`,
+            }}
+            className="w-[min(92vw,390px)] rounded-[24px] p-5 shadow-2xl flex flex-col gap-3.5"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  style={{
+                    backgroundColor: colors.buttonPrimary,
+                    color: colors.buttonPrimaryText,
+                  }}
+                  className="w-8 h-8 rounded-full flex items-center justify-center shrink-0"
+                >
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold truncate">
+                    Exporting .{exportProgress.format}
+                  </div>
+                  <div
+                    style={{ color: colors.textSecondary }}
+                    className="text-[11px] truncate"
+                  >
+                    {exportCancelling
+                      ? "Cancelling export..."
+                      : exportProgress.stage}
+                  </div>
+                </div>
+              </div>
+              <div
+                style={{ color: colors.textPrimary }}
+                className="text-sm font-bold tabular-nums shrink-0"
+              >
+                {Math.max(0, Math.min(100, Math.round(exportProgress.percent)))}%
+              </div>
+            </div>
+
+            {/* Determinate Loading Bar */}
+            <div
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(exportProgress.percent)}
+              style={{ backgroundColor: colors.nestedElementSurface }}
+              className="w-full h-2.5 rounded-full overflow-hidden"
+            >
+              <div
+                style={{
+                  backgroundColor: colors.buttonPrimary,
+                  width: `${Math.max(2, Math.min(100, exportProgress.percent))}%`,
+                }}
+                className="h-full rounded-full transition-[width] duration-150 ease-out"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <div
+                style={{ color: colors.textSecondary }}
+                className="text-[11px] truncate min-w-0"
+                title={exportProgress.detail}
+              >
+                {exportProgress.detail || "Processing scene assets..."}
+              </div>
+              {exportProgress.format !== "JSON" && (
+                <button
+                  type="button"
+                  disabled={exportCancelling}
+                  onClick={handleCancelExport}
+                  style={{
+                    backgroundColor: colors.nestedElementSurface,
+                    color: colors.textPrimary,
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold shrink-0 cursor-pointer transition-opacity hover:opacity-85 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <X className="w-3 h-3" />
+                  <span>{exportCancelling ? "Stopping" : "Cancel"}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Toast Notification */}
       {toastMsg && (

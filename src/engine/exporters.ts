@@ -2,13 +2,15 @@ import * as THREE from "three";
 import { GLTFExporter } from "three/addons/exporters/GLTFExporter.js";
 import {
   BiomeId,
+  ExportFormatId,
+  ExportProgressCallback,
   ExportTextureQualitySettings,
   ExportTextureResolution,
   SurfaceZoneCategory,
 } from "../types/world";
 import { TerrainEvaluator } from "./terrainMath";
 import {
-  createZoneTerrainTexture,
+  createZoneTerrainCanvasAsync,
   CustomTextureOverrides,
   ProceduralExportSurfaceId,
   renderHighResExportSurface,
@@ -53,23 +55,51 @@ export interface ExportScenePayload {
   evaluator?: TerrainEvaluator;
   textureQuality?: ExportTextureQualitySettings;
   separateSurfaceZones?: boolean;
+  onProgress?: ExportProgressCallback;
+  signal?: AbortSignal;
+}
+
+export function isExportCancelledError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === "AbortError") ||
+    (err instanceof Error && err.name === "AbortError")
+  );
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new DOMException("Export cancelled", "AbortError");
+  }
 }
 
 interface HighResExportResolver {
   quality: ExportTextureQualitySettings;
-  getTerrainCanvas: (mesh: THREE.Mesh) => Promise<HTMLCanvasElement | null>;
+  getTerrainCanvas: (
+    mesh: THREE.Mesh,
+    onRowProgress?: (fraction: number) => void
+  ) => Promise<HTMLCanvasElement | null>;
   getCanvasForTexture: (
     tex: THREE.Texture | null | undefined,
     fallbackCategory?: keyof ExportTextureQualitySettings
   ) => HTMLCanvasElement | null;
+  getCanvasForTextureAsync: (
+    tex: THREE.Texture | null | undefined,
+    fallbackCategory?: keyof ExportTextureQualitySettings
+  ) => Promise<HTMLCanvasElement | null>;
   getThreeTextureForExport: (
     tex: THREE.Texture | null | undefined,
     isColor: boolean,
     fallbackCategory?: keyof ExportTextureQualitySettings
   ) => THREE.Texture | null;
+  getThreeTextureForExportAsync: (
+    tex: THREE.Texture | null | undefined,
+    isColor: boolean,
+    fallbackCategory?: keyof ExportTextureQualitySettings
+  ) => Promise<THREE.Texture | null>;
   getThreeTerrainTextureForExport: (
     mesh: THREE.Mesh,
-    fallbackTex: THREE.Texture | null | undefined
+    fallbackTex: THREE.Texture | null | undefined,
+    onRowProgress?: (fraction: number) => void
   ) => Promise<THREE.Texture | null>;
   getMaxSizeForTexture: (
     tex: THREE.Texture | null | undefined,
@@ -198,37 +228,59 @@ function buildHighResExportResolver(
     return null;
   };
 
-  const getTerrainCanvas = async (
-    mesh: THREE.Mesh
+  const getCanvasForTextureAsync = async (
+    tex: THREE.Texture | null | undefined,
+    fallbackCategory: keyof ExportTextureQualitySettings = "foliage"
   ): Promise<HTMLCanvasElement | null> => {
+    throwIfAborted(payload.signal);
+    if (!tex) return null;
+    const info = infoMap.get(tex);
+    const targetSize = info ? quality[info.category] : quality[fallbackCategory];
+    if (info && !surfaceCache.has(`${info.surface}@${targetSize}`)) {
+      await nextMacrotask();
+      throwIfAborted(payload.signal);
+    }
+    return getCanvasForTexture(tex, fallbackCategory);
+  };
+
+  const getTerrainCanvas = async (
+    mesh: THREE.Mesh,
+    onRowProgress?: (fraction: number) => void
+  ): Promise<HTMLCanvasElement | null> => {
+    throwIfAborted(payload.signal);
     const mat = mesh.material as THREE.MeshStandardMaterial;
     const zoneKey = mesh.userData?.zoneKey as string | undefined;
     if (payload.evaluator && zoneKey) {
       const cached = terrainCanvasCache.get(zoneKey);
-      if (cached) return cached;
+      if (cached) {
+        onRowProgress?.(1);
+        return cached;
+      }
       const zone = payload.evaluator.activeZones.find(
         (z) => `${z.gx},${z.gz}` === zoneKey
       );
       if (zone) {
         await nextMacrotask();
-        const hiTex = createZoneTerrainTexture(
+        throwIfAborted(payload.signal);
+        const canvas = await createZoneTerrainCanvasAsync(
           payload.evaluator,
           zone,
-          1,
           ov.terrain,
           ov.path,
-          quality.terrain
+          quality.terrain,
+          onRowProgress,
+          payload.signal
         );
-        const canvas = hiTex.image as HTMLCanvasElement;
-        hiTex.dispose();
         terrainCanvasCache.set(zoneKey, canvas);
         return canvas;
       }
     }
     const existing = mat?.map?.image as HTMLCanvasElement | undefined;
     if (existing && typeof existing.toBlob === "function") {
+      onRowProgress?.(1);
       return scaleCanvasHighQuality(existing, quality.terrain);
     }
+    onRowProgress?.(1);
     return null;
   };
 
@@ -264,11 +316,23 @@ function buildHighResExportResolver(
     return wrapCanvas(canvas, tex, isColor);
   };
 
+  const getThreeTextureForExportAsync = async (
+    tex: THREE.Texture | null | undefined,
+    isColor: boolean,
+    fallbackCategory: keyof ExportTextureQualitySettings = "foliage"
+  ): Promise<THREE.Texture | null> => {
+    if (!tex) return null;
+    const canvas = await getCanvasForTextureAsync(tex, fallbackCategory);
+    if (!canvas) return tex;
+    return wrapCanvas(canvas, tex, isColor);
+  };
+
   const getThreeTerrainTextureForExport = async (
     mesh: THREE.Mesh,
-    fallbackTex: THREE.Texture | null | undefined
+    fallbackTex: THREE.Texture | null | undefined,
+    onRowProgress?: (fraction: number) => void
   ): Promise<THREE.Texture | null> => {
-    const canvas = await getTerrainCanvas(mesh);
+    const canvas = await getTerrainCanvas(mesh, onRowProgress);
     if (!canvas) return fallbackTex ?? null;
     return wrapCanvas(canvas, fallbackTex, true);
   };
@@ -293,7 +357,9 @@ function buildHighResExportResolver(
     quality,
     getTerrainCanvas,
     getCanvasForTexture,
+    getCanvasForTextureAsync,
     getThreeTextureForExport,
+    getThreeTextureForExportAsync,
     getThreeTerrainTextureForExport,
     getMaxSizeForTexture,
     dispose,
@@ -364,27 +430,41 @@ function bakeInstanceColorIntoGeometry(
   }
 }
 
-function expandInstancedMeshToGroup(
+async function expandInstancedMeshToGroupAsync(
   instMesh: THREE.InstancedMesh | null,
   targetGroup: THREE.Group,
   resolver: HighResExportResolver,
   category: keyof ExportTextureQualitySettings,
-  maxInstances = 220
-): void {
+  maxInstances = 220,
+  signal?: AbortSignal
+): Promise<void> {
   if (!instMesh || instMesh.count === 0) return;
+  throwIfAborted(signal);
   const mat4 = new THREE.Matrix4();
   const instColor = new THREE.Color();
   const hasInstColor = Boolean(instMesh.instanceColor);
   const count = Math.min(instMesh.count, maxInstances);
   const srcMat = instMesh.material as THREE.MeshStandardMaterial;
+  const mapTex = await resolver.getThreeTextureForExportAsync(
+    srcMat.map,
+    true,
+    category
+  );
+  const emissiveTex = await resolver.getThreeTextureForExportAsync(
+    srcMat.emissiveMap,
+    true,
+    category
+  );
   const sharedMat = cloneExportMaterial(
     srcMat,
     hasInstColor,
-    resolver.getThreeTextureForExport(srcMat.map, true, category),
-    resolver.getThreeTextureForExport(srcMat.emissiveMap, true, category)
+    mapTex,
+    emissiveTex
   );
 
+  let lastYield = performance.now();
   for (let i = 0; i < count; i++) {
+    throwIfAborted(signal);
     instMesh.getMatrixAt(i, mat4);
     const partGeo = instMesh.geometry.clone();
     partGeo.applyMatrix4(mat4);
@@ -395,172 +475,323 @@ function expandInstancedMeshToGroup(
     const partMesh = new THREE.Mesh(partGeo, sharedMat);
     partMesh.name = `${instMesh.name}_${i}`;
     targetGroup.add(partMesh);
+
+    if (performance.now() - lastYield >= 14) {
+      await nextMacrotask();
+      lastYield = performance.now();
+    }
   }
 }
 
 export async function buildExportableSceneGroup(
   payload: ExportScenePayload,
-  resolver: HighResExportResolver
+  resolver: HighResExportResolver,
+  format: ExportFormatId = "GLB",
+  startPct = 2,
+  endPct = 65
 ): Promise<THREE.Group> {
   const root = new THREE.Group();
   root.name = `TerraGen_Seed_${payload.seed}`;
-
-  const separate = Boolean(payload.separateSurfaceZones);
-  const surfaceGroups = new Map<SurfaceZoneCategory, THREE.Group>();
-  const surfaceCounters: Record<SurfaceZoneCategory, number> = {
-    Mud: 0,
-    Water: 0,
-    Ice: 0,
-    Magma: 0,
+  const report = (percent: number, stage: string, detail?: string) => {
+    payload.onProgress?.({
+      format,
+      percent: Math.max(0, Math.min(100, Math.round(percent))),
+      stage,
+      detail,
+    });
   };
 
-  const resolveCategory = (
-    mesh: THREE.Mesh,
-    fallback: SurfaceZoneCategory
-  ): SurfaceZoneCategory => {
-    const tagged = mesh.userData?.surfaceZoneCategory;
-    if (
-      tagged === "Mud" ||
-      tagged === "Water" ||
-      tagged === "Ice" ||
-      tagged === "Magma"
-    ) {
-      return tagged;
-    }
-    const lower = (mesh.name || "").toLowerCase();
-    if (lower.includes("ice")) return "Ice";
-    if (lower.includes("lava") || lower.includes("magma")) return "Magma";
-    if (
-      lower.includes("mud") ||
-      lower.includes("quicksand") ||
-      lower.includes("bog")
-    ) {
-      return "Mud";
-    }
-    return fallback;
-  };
+  try {
+    const separate = Boolean(payload.separateSurfaceZones);
+    const surfaceGroups = new Map<SurfaceZoneCategory, THREE.Group>();
+    const surfaceCounters: Record<SurfaceZoneCategory, number> = {
+      Mud: 0,
+      Water: 0,
+      Ice: 0,
+      Magma: 0,
+    };
 
-  const poolFallbackCategory = (
-    kind: BiomeExportGroup["poolKind"]
-  ): SurfaceZoneCategory => {
-    if (kind === "ice") return "Ice";
-    if (kind === "magma") return "Magma";
-    return "Mud";
-  };
-
-  const cloneSurfaceMesh = (
-    srcMesh: THREE.Mesh,
-    fallbackName: string,
-    fallbackCategory: SurfaceZoneCategory,
-    biomeGroup: THREE.Group
-  ): void => {
-    const geo = srcMesh.geometry.clone();
-    const srcMat = srcMesh.material as THREE.MeshStandardMaterial;
-    const mat = cloneExportMaterial(
-      srcMat,
-      false,
-      resolver.getThreeTextureForExport(srcMat.map, true, "water"),
-      resolver.getThreeTextureForExport(srcMat.emissiveMap, true, "water")
-    );
-    const out = new THREE.Mesh(geo, mat);
-    out.position.copy(srcMesh.position);
-    out.rotation.copy(srcMesh.rotation);
-    out.scale.copy(srcMesh.scale);
-
-    if (separate) {
-      const cat = resolveCategory(srcMesh, fallbackCategory);
-      surfaceCounters[cat] += 1;
-      out.name = `${cat}${surfaceCounters[cat]}`;
-      let grp = surfaceGroups.get(cat);
-      if (!grp) {
-        grp = new THREE.Group();
-        grp.name = cat;
-        surfaceGroups.set(cat, grp);
+    const resolveCategory = (
+      mesh: THREE.Mesh,
+      fallback: SurfaceZoneCategory
+    ): SurfaceZoneCategory => {
+      const tagged = mesh.userData?.surfaceZoneCategory;
+      if (
+        tagged === "Mud" ||
+        tagged === "Water" ||
+        tagged === "Ice" ||
+        tagged === "Magma"
+      ) {
+        return tagged;
       }
-      grp.add(out);
-    } else {
-      out.name = srcMesh.name || fallbackName;
-      biomeGroup.add(out);
-    }
-  };
+      const lower = (mesh.name || "").toLowerCase();
+      if (lower.includes("ice")) return "Ice";
+      if (lower.includes("lava") || lower.includes("magma")) return "Magma";
+      if (
+        lower.includes("mud") ||
+        lower.includes("quicksand") ||
+        lower.includes("bog")
+      ) {
+        return "Mud";
+      }
+      return fallback;
+    };
 
-  for (const bg of payload.biomeGroups) {
-    const biomeGroup = new THREE.Group();
-    biomeGroup.name = `Biome_${bg.biomeName}`;
+    const poolFallbackCategory = (
+      kind: BiomeExportGroup["poolKind"]
+    ): SurfaceZoneCategory => {
+      if (kind === "ice") return "Ice";
+      if (kind === "magma") return "Magma";
+      return "Mud";
+    };
 
-    for (const tm of bg.terrainMeshes) {
-      const tGeo = tm.geometry.clone();
-      const srcMat = tm.material as THREE.MeshStandardMaterial;
-      const hiMap = await resolver.getThreeTerrainTextureForExport(
-        tm,
-        srcMat.map
+    const cloneSurfaceMeshAsync = async (
+      srcMesh: THREE.Mesh,
+      fallbackName: string,
+      fallbackCategory: SurfaceZoneCategory,
+      biomeGroup: THREE.Group
+    ): Promise<void> => {
+      throwIfAborted(payload.signal);
+      const geo = srcMesh.geometry.clone();
+      const srcMat = srcMesh.material as THREE.MeshStandardMaterial;
+      const mapTex = await resolver.getThreeTextureForExportAsync(
+        srcMat.map,
+        true,
+        "water"
       );
-      const tMat = cloneExportMaterial(srcMat, false, hiMap, null);
-      const tMesh = new THREE.Mesh(tGeo, tMat);
-      tMesh.name = tm.name || `${bg.biomeName}_Terrain`;
-      biomeGroup.add(tMesh);
+      const emissiveTex = await resolver.getThreeTextureForExportAsync(
+        srcMat.emissiveMap,
+        true,
+        "water"
+      );
+      const mat = cloneExportMaterial(srcMat, false, mapTex, emissiveTex);
+      const out = new THREE.Mesh(geo, mat);
+      out.position.copy(srcMesh.position);
+      out.rotation.copy(srcMesh.rotation);
+      out.scale.copy(srcMesh.scale);
+
+      if (separate) {
+        const cat = resolveCategory(srcMesh, fallbackCategory);
+        surfaceCounters[cat] += 1;
+        out.name = `${cat}${surfaceCounters[cat]}`;
+        let grp = surfaceGroups.get(cat);
+        if (!grp) {
+          grp = new THREE.Group();
+          grp.name = cat;
+          surfaceGroups.set(cat, grp);
+        }
+        grp.add(out);
+      } else {
+        out.name = srcMesh.name || fallbackName;
+        biomeGroup.add(out);
+      }
+    };
+
+    const totalTerrainMeshes = payload.biomeGroups.reduce(
+      (acc, bg) => acc + bg.terrainMeshes.length,
+      0
+    );
+    const totalBiomeGroups = Math.max(1, payload.biomeGroups.length);
+    const terrainSpan =
+      totalTerrainMeshes > 0 ? (endPct - startPct) * 0.72 : 0;
+    const propsStart = startPct + terrainSpan;
+    const propsSpan = endPct - propsStart;
+
+    let terrainIdx = 0;
+    const biomeGroupsOut: THREE.Group[] = [];
+
+    // Pass 1: Bake all high-resolution terrain chunks with live row-level progress
+    for (let bIdx = 0; bIdx < payload.biomeGroups.length; bIdx++) {
+      const bg = payload.biomeGroups[bIdx];
+      const biomeGroup = new THREE.Group();
+      biomeGroup.name = `Biome_${bg.biomeName}`;
+      biomeGroupsOut.push(biomeGroup);
+
+      for (const tm of bg.terrainMeshes) {
+        throwIfAborted(payload.signal);
+        const curIdx = terrainIdx;
+        const label = `Chunk ${curIdx + 1} / ${totalTerrainMeshes} (${resolver.quality.terrain}px)`;
+        report(
+          startPct + (curIdx / Math.max(1, totalTerrainMeshes)) * terrainSpan,
+          "Baking terrain textures",
+          `${label} — 0%`
+        );
+        const tGeo = tm.geometry.clone();
+        const srcMat = tm.material as THREE.MeshStandardMaterial;
+        const hiMap = await resolver.getThreeTerrainTextureForExport(
+          tm,
+          srcMat.map,
+          (frac) => {
+            const pct =
+              startPct +
+              ((curIdx + frac) / Math.max(1, totalTerrainMeshes)) * terrainSpan;
+            report(
+              pct,
+              "Baking terrain textures",
+              `${label} — ${Math.round(frac * 100)}%`
+            );
+          }
+        );
+        const tMat = cloneExportMaterial(srcMat, false, hiMap, null);
+        const tMesh = new THREE.Mesh(tGeo, tMat);
+        tMesh.name = tm.name || `${bg.biomeName}_Terrain`;
+        biomeGroup.add(tMesh);
+        terrainIdx++;
+      }
     }
 
-    const poolFallback = poolFallbackCategory(bg.poolKind);
-    if (bg.poolMeshes && bg.poolMeshes.length > 0) {
-      bg.poolMeshes.forEach((pm, idx) => {
-        cloneSurfaceMesh(
-          pm,
-          `${bg.biomeName}_Pool_${idx}`,
+    // Pass 2: Assemble water surfaces, trees, rocks & foliage per biome
+    for (let bIdx = 0; bIdx < payload.biomeGroups.length; bIdx++) {
+      throwIfAborted(payload.signal);
+      const bg = payload.biomeGroups[bIdx];
+      const biomeGroup = biomeGroupsOut[bIdx];
+      const basePct = propsStart + (bIdx / totalBiomeGroups) * propsSpan;
+      const stepPct = propsSpan / totalBiomeGroups;
+
+      report(
+        basePct,
+        "Preparing water & surface meshes",
+        `${bg.biomeName} (${bIdx + 1} / ${totalBiomeGroups})`
+      );
+      await nextMacrotask();
+
+      const poolFallback = poolFallbackCategory(bg.poolKind);
+      if (bg.poolMeshes && bg.poolMeshes.length > 0) {
+        for (let idx = 0; idx < bg.poolMeshes.length; idx++) {
+          await cloneSurfaceMeshAsync(
+            bg.poolMeshes[idx],
+            `${bg.biomeName}_Pool_${idx}`,
+            poolFallback,
+            biomeGroup
+          );
+        }
+      } else if (bg.poolMesh) {
+        await cloneSurfaceMeshAsync(
+          bg.poolMesh,
+          `${bg.biomeName}_Pools`,
           poolFallback,
           biomeGroup
         );
-      });
-    } else if (bg.poolMesh) {
-      cloneSurfaceMesh(
-        bg.poolMesh,
-        `${bg.biomeName}_Pools`,
-        poolFallback,
-        biomeGroup
-      );
-    }
-
-    bg.riverMeshes.forEach((rm, idx) => {
-      cloneSurfaceMesh(rm, `${bg.biomeName}_River_${idx}`, "Water", biomeGroup);
-    });
-
-    bg.drawnWaterMeshes.forEach((wm, idx) => {
-      cloneSurfaceMesh(
-        wm,
-        `${bg.biomeName}_DrawnWater_${idx}`,
-        "Water",
-        biomeGroup
-      );
-    });
-
-    expandInstancedMeshToGroup(bg.pineTrunk, biomeGroup, resolver, "foliage", 200);
-    expandInstancedMeshToGroup(bg.pineFoliage, biomeGroup, resolver, "foliage", 200);
-    expandInstancedMeshToGroup(bg.broadTrunk, biomeGroup, resolver, "foliage", 200);
-    expandInstancedMeshToGroup(bg.broadCanopy, biomeGroup, resolver, "foliage", 200);
-    expandInstancedMeshToGroup(bg.cacti, biomeGroup, resolver, "foliage", 180);
-    bg.stoneMeshes.forEach((sm) => {
-      expandInstancedMeshToGroup(sm, biomeGroup, resolver, "rocks", 180);
-    });
-    expandInstancedMeshToGroup(bg.lilypads, biomeGroup, resolver, "foliage", 480);
-    expandInstancedMeshToGroup(bg.lotusBlossoms, biomeGroup, resolver, "foliage", 280);
-
-    if (biomeGroup.children.length > 0) {
-      root.add(biomeGroup);
-    }
-  }
-
-  if (separate) {
-    (["Mud", "Water", "Ice", "Magma"] as SurfaceZoneCategory[]).forEach(
-      (cat) => {
-        const grp = surfaceGroups.get(cat);
-        if (grp && grp.children.length > 0) {
-          root.add(grp);
-        }
       }
-    );
-  }
 
-  return root;
+      for (let idx = 0; idx < bg.riverMeshes.length; idx++) {
+        await cloneSurfaceMeshAsync(
+          bg.riverMeshes[idx],
+          `${bg.biomeName}_River_${idx}`,
+          "Water",
+          biomeGroup
+        );
+      }
+
+      for (let idx = 0; idx < bg.drawnWaterMeshes.length; idx++) {
+        await cloneSurfaceMeshAsync(
+          bg.drawnWaterMeshes[idx],
+          `${bg.biomeName}_DrawnWater_${idx}`,
+          "Water",
+          biomeGroup
+        );
+      }
+
+      report(
+        basePct + stepPct * 0.35,
+        "Building trees & foliage meshes",
+        `${bg.biomeName} (${bIdx + 1} / ${totalBiomeGroups})`
+      );
+      await expandInstancedMeshToGroupAsync(
+        bg.pineTrunk,
+        biomeGroup,
+        resolver,
+        "foliage",
+        200,
+        payload.signal
+      );
+      await expandInstancedMeshToGroupAsync(
+        bg.pineFoliage,
+        biomeGroup,
+        resolver,
+        "foliage",
+        200,
+        payload.signal
+      );
+      await expandInstancedMeshToGroupAsync(
+        bg.broadTrunk,
+        biomeGroup,
+        resolver,
+        "foliage",
+        200,
+        payload.signal
+      );
+      await expandInstancedMeshToGroupAsync(
+        bg.broadCanopy,
+        biomeGroup,
+        resolver,
+        "foliage",
+        200,
+        payload.signal
+      );
+      await expandInstancedMeshToGroupAsync(
+        bg.cacti,
+        biomeGroup,
+        resolver,
+        "foliage",
+        180,
+        payload.signal
+      );
+
+      report(
+        basePct + stepPct * 0.72,
+        "Building rocks & details",
+        `${bg.biomeName} (${bIdx + 1} / ${totalBiomeGroups})`
+      );
+      for (const sm of bg.stoneMeshes) {
+        await expandInstancedMeshToGroupAsync(
+          sm,
+          biomeGroup,
+          resolver,
+          "rocks",
+          180,
+          payload.signal
+        );
+      }
+      await expandInstancedMeshToGroupAsync(
+        bg.lilypads,
+        biomeGroup,
+        resolver,
+        "foliage",
+        480,
+        payload.signal
+      );
+      await expandInstancedMeshToGroupAsync(
+        bg.lotusBlossoms,
+        biomeGroup,
+        resolver,
+        "foliage",
+        280,
+        payload.signal
+      );
+
+      if (biomeGroup.children.length > 0) {
+        root.add(biomeGroup);
+      }
+    }
+
+    if (separate) {
+      (["Mud", "Water", "Ice", "Magma"] as SurfaceZoneCategory[]).forEach(
+        (cat) => {
+          const grp = surfaceGroups.get(cat);
+          if (grp && grp.children.length > 0) {
+            root.add(grp);
+          }
+        }
+      );
+    }
+
+    report(endPct, "Scene geometry ready");
+    return root;
+  } catch (err) {
+    disposeExportGroup(root);
+    throw err;
+  }
 }
 
 function disposeExportGroup(group: THREE.Group): void {
@@ -584,33 +815,90 @@ export async function exportSceneGLB(
   payload: ExportScenePayload
 ): Promise<{ filename: string; cancelled: boolean }> {
   const resolver = buildHighResExportResolver(payload);
-  const expGroup = await buildExportableSceneGroup(payload, resolver);
-  return new Promise((resolve, reject) => {
-    const exporter = new GLTFExporter();
-    exporter.parse(
-      expGroup,
-      async (result) => {
-        disposeExportGroup(expGroup);
-        resolver.dispose();
-        try {
-          const blob = new Blob([result as ArrayBuffer], {
-            type: "model/gltf-binary",
-          });
-          const filename = `terragen_${payload.seed}.glb`;
-          const res = await saveBlobFile(blob, filename);
-          resolve({ filename: res.filename, cancelled: res.cancelled });
-        } catch (err) {
+  let expGroup: THREE.Group | null = null;
+  try {
+    payload.onProgress?.({
+      format: "GLB",
+      percent: 1,
+      stage: "Preparing .GLB export",
+      detail: `${resolver.quality.terrain}px terrain textures`,
+    });
+    await nextMacrotask();
+    throwIfAborted(payload.signal);
+
+    expGroup = await buildExportableSceneGroup(payload, resolver, "GLB", 2, 66);
+    throwIfAborted(payload.signal);
+
+    payload.onProgress?.({
+      format: "GLB",
+      percent: 68,
+      stage: "Encoding .GLB binary",
+      detail: "Packing meshes & PNG textures...",
+    });
+    await nextMacrotask();
+    throwIfAborted(payload.signal);
+
+    let encodePct = 68;
+    const tickTimer = setInterval(() => {
+      if (payload.signal?.aborted) return;
+      encodePct = Math.min(91, encodePct + (92 - encodePct) * 0.14);
+      payload.onProgress?.({
+        format: "GLB",
+        percent: Math.round(encodePct),
+        stage: "Encoding .GLB binary",
+        detail: "Packing meshes & PNG textures...",
+      });
+    }, 220);
+
+    const glbBuffer = await new Promise<ArrayBuffer>((resolve, reject) => {
+      const exporter = new GLTFExporter();
+      exporter.parse(
+        expGroup!,
+        (result) => {
+          clearInterval(tickTimer);
+          resolve(result as ArrayBuffer);
+        },
+        (err) => {
+          clearInterval(tickTimer);
           reject(err);
-        }
-      },
-      (err) => {
-        disposeExportGroup(expGroup);
-        resolver.dispose();
-        reject(err);
-      },
-      { binary: true }
-    );
-  });
+        },
+        { binary: true }
+      );
+    });
+
+    disposeExportGroup(expGroup);
+    expGroup = null;
+    resolver.dispose();
+    throwIfAborted(payload.signal);
+
+    const filename = `terragen_${payload.seed}.glb`;
+    payload.onProgress?.({
+      format: "GLB",
+      percent: 95,
+      stage: "Saving file",
+      detail: filename,
+    });
+    await nextMacrotask();
+
+    const blob = new Blob([glbBuffer], {
+      type: "model/gltf-binary",
+    });
+    const res = await saveBlobFile(blob, filename);
+    payload.onProgress?.({
+      format: "GLB",
+      percent: 100,
+      stage: res.cancelled ? "Export cancelled" : "Export complete",
+      detail: res.filename,
+    });
+    return { filename: res.filename, cancelled: res.cancelled };
+  } catch (err) {
+    if (expGroup) disposeExportGroup(expGroup);
+    resolver.dispose();
+    if (isExportCancelledError(err)) {
+      return { filename: `terragen_${payload.seed}.glb`, cancelled: true };
+    }
+    throw err;
+  }
 }
 
 // Binary FBX 7.4 Exporter with Biome Group Hierarchy & Embedded PNG Textures
@@ -636,8 +924,23 @@ export async function exportSceneFBX(
   payload: ExportScenePayload
 ): Promise<{ filename: string; meshCount: number; cancelled: boolean }> {
   const resolver = buildHighResExportResolver(payload);
-  const expGroup = await buildExportableSceneGroup(payload, resolver);
-  const enc = new TextEncoder();
+  let expGroup: THREE.Group | null = null;
+  const report = (percent: number, stage: string, detail?: string) => {
+    payload.onProgress?.({
+      format: "FBX",
+      percent: Math.max(0, Math.min(100, Math.round(percent))),
+      stage,
+      detail,
+    });
+  };
+  try {
+    report(1, "Preparing .FBX 7.4 export", `${resolver.quality.terrain}px terrain textures`);
+    await nextMacrotask();
+    throwIfAborted(payload.signal);
+
+    expGroup = await buildExportableSceneGroup(payload, resolver, "FBX", 2, 48);
+    throwIfAborted(payload.signal);
+    const enc = new TextEncoder();
 
   const propC = (v: number): FbxProp => ({ t: "C", v: v ? 1 : 0 });
   const propI = (v: number): FbxProp => ({ t: "I", v: v | 0 });
@@ -1005,7 +1308,24 @@ export async function exportSceneFBX(
     }
   }
 
+  let totalMeshesToEncode = 0;
   for (const child of expGroup.children) {
+    if (child instanceof THREE.Group) {
+      for (const sub of child.children) {
+        if (sub instanceof THREE.Mesh) totalMeshesToEncode++;
+      }
+    } else if (child instanceof THREE.Mesh) {
+      totalMeshesToEncode++;
+    }
+  }
+  let encodedMeshes = 0;
+  let lastEncodeYield = performance.now();
+
+  report(49, "Encoding FBX meshes & textures", `0 / ${totalMeshesToEncode} meshes`);
+  await nextMacrotask();
+
+  for (const child of expGroup.children) {
+    throwIfAborted(payload.signal);
     if (child instanceof THREE.Group) {
       const grpId = idCounter++;
       modelCount++;
@@ -1056,11 +1376,38 @@ export async function exportSceneFBX(
 
       for (const sub of child.children) {
         if (sub instanceof THREE.Mesh) {
+          throwIfAborted(payload.signal);
           await processMeshNode(sub, grpId);
+          encodedMeshes++;
+          if (performance.now() - lastEncodeYield >= 14) {
+            const pct =
+              49 +
+              (encodedMeshes / Math.max(1, totalMeshesToEncode)) * 27;
+            report(
+              pct,
+              "Encoding FBX meshes & textures",
+              `Mesh ${encodedMeshes} / ${totalMeshesToEncode}`
+            );
+            await nextMacrotask();
+            lastEncodeYield = performance.now();
+          }
         }
       }
     } else if (child instanceof THREE.Mesh) {
+      throwIfAborted(payload.signal);
       await processMeshNode(child, 0);
+      encodedMeshes++;
+      if (performance.now() - lastEncodeYield >= 14) {
+        const pct =
+          49 + (encodedMeshes / Math.max(1, totalMeshesToEncode)) * 27;
+        report(
+          pct,
+          "Encoding FBX meshes & textures",
+          `Mesh ${encodedMeshes} / ${totalMeshesToEncode}`
+        );
+        await nextMacrotask();
+        lastEncodeYield = performance.now();
+      }
     }
   }
 
@@ -1277,6 +1624,10 @@ export async function exportSceneFBX(
     return n._size;
   }
 
+  report(77, "Calculating FBX 7.4 binary layout");
+  await nextMacrotask();
+  throwIfAborted(payload.signal);
+
   let bodySize = 0;
   for (const rn of rootNodes) bodySize += calcNodeSize(rn);
 
@@ -1285,9 +1636,16 @@ export async function exportSceneFBX(
   const padLen = 16 - (afterFooterId % 16);
   const totalSize = afterFooterId + padLen + 4 + 4 + 120 + 16;
   if (totalSize > 0xffffffff) {
-    disposeExportGroup(expGroup);
     throw new Error("Scene exceeds FBX 7.4 4GB limit; try exporting as .GLB");
   }
+
+  report(
+    79,
+    "Writing FBX 7.4 binary",
+    `${(totalSize / (1024 * 1024)).toFixed(1)} MB`
+  );
+  await nextMacrotask();
+  throwIfAborted(payload.signal);
 
   const buf = new ArrayBuffer(totalSize);
   const u8 = new Uint8Array(buf);
@@ -1369,7 +1727,36 @@ export async function exportSceneFBX(
     if (n.children.length > 0 || n.props.length === 0) cursor += 13;
   }
 
-  for (const rn of rootNodes) writeNode(rn);
+  let lastWriteYield = performance.now();
+  async function writeRootNodeAsync(n: FbxNode) {
+    const endOffset = cursor + (n._size ?? 0);
+    dv.setUint32(cursor, endOffset, true);
+    dv.setUint32(cursor + 4, n.props.length, true);
+    dv.setUint32(cursor + 8, n._pLen ?? 0, true);
+    u8[cursor + 12] = n.name.length;
+    cursor += 13;
+    for (let i = 0; i < n.name.length; i++) u8[cursor++] = n.name.charCodeAt(i);
+    for (let i = 0; i < n.props.length; i++) writeProp(n.props[i]);
+    for (let i = 0; i < n.children.length; i++) {
+      throwIfAborted(payload.signal);
+      writeNode(n.children[i]);
+      if (performance.now() - lastWriteYield >= 14) {
+        const writeFrac = Math.min(1, cursor / Math.max(1, totalSize));
+        report(
+          79 + writeFrac * 15,
+          "Writing FBX 7.4 binary",
+          `${Math.round(writeFrac * 100)}% (${(totalSize / (1024 * 1024)).toFixed(1)} MB)`
+        );
+        await nextMacrotask();
+        lastWriteYield = performance.now();
+      }
+    }
+    if (n.children.length > 0 || n.props.length === 0) cursor += 13;
+  }
+
+  for (const rn of rootNodes) {
+    await writeRootNodeAsync(rn);
+  }
   cursor += 13;
 
   u8.set(
@@ -1391,17 +1778,40 @@ export async function exportSceneFBX(
   );
 
   disposeExportGroup(expGroup);
+  expGroup = null;
   resolver.dispose();
+  throwIfAborted(payload.signal);
+
   const filename = `terragen_${payload.seed}.fbx`;
+  report(96, "Saving file", filename);
+  await nextMacrotask();
+
   const res = await saveBlobFile(
     new Blob([buf], { type: "application/octet-stream" }),
     filename
+  );
+  report(
+    100,
+    res.cancelled ? "Export cancelled" : "Export complete",
+    res.filename
   );
   return {
     filename: res.filename,
     meshCount: meshModelCount,
     cancelled: res.cancelled,
   };
+  } catch (err) {
+    if (expGroup) disposeExportGroup(expGroup);
+    resolver.dispose();
+    if (isExportCancelledError(err)) {
+      return {
+        filename: `terragen_${payload.seed}.fbx`,
+        meshCount: 0,
+        cancelled: true,
+      };
+    }
+    throw err;
+  }
 }
 
 // Pure-JS Uncompressed ZIP Builder (Store Method 0 + CRC32)
@@ -1423,15 +1833,20 @@ function crc32(bytes: Uint8Array): number {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-function buildZipBlob(
-  entries: Array<{ name: string; data: Uint8Array }>
-): Blob {
+async function buildZipBlobAsync(
+  entries: Array<{ name: string; data: Uint8Array }>,
+  onProgress?: (fraction: number) => void,
+  signal?: AbortSignal
+): Promise<Blob> {
   const localParts: Uint8Array[] = [];
   const centralParts: Uint8Array[] = [];
   let offset = 0;
   const enc = new TextEncoder();
+  let lastYield = performance.now();
 
-  entries.forEach((e) => {
+  for (let i = 0; i < entries.length; i++) {
+    throwIfAborted(signal);
+    const e = entries[i];
     const nameBytes = enc.encode(e.name);
     const crc = crc32(e.data);
     const size = e.data.length;
@@ -1459,7 +1874,14 @@ function buildZipBlob(
     centralParts.push(new Uint8Array(ch.buffer));
 
     offset += 30 + nameBytes.length + size;
-  });
+
+    if (performance.now() - lastYield >= 14) {
+      onProgress?.((i + 1) / Math.max(1, entries.length));
+      await nextMacrotask();
+      lastYield = performance.now();
+    }
+  }
+  onProgress?.(1);
 
   let centralSize = 0;
   centralParts.forEach((p) => (centralSize += p.length));
@@ -1668,45 +2090,107 @@ export async function exportSceneTexturesZip(
   const resolver = buildHighResExportResolver(payload);
   const entries: Array<{ name: string; data: Uint8Array }> = [];
   const seenNames = new Set<string>();
+  const report = (percent: number, stage: string, detail?: string) => {
+    payload.onProgress?.({
+      format: "ZIP",
+      percent: Math.max(0, Math.min(100, Math.round(percent))),
+      stage,
+      detail,
+    });
+  };
 
   const addCanvas = async (name: string, canvas: HTMLCanvasElement | null) => {
+    throwIfAborted(payload.signal);
     if (!canvas || seenNames.has(name)) return;
     if (typeof canvas.toBlob !== "function") return;
     seenNames.add(name);
     const data = await canvasToUint8Array(canvas);
+    throwIfAborted(payload.signal);
     if (data.length > 0) entries.push({ name, data });
   };
 
   try {
-    // Export textures organized cleanly into per-biome folders at selected quality
+    report(1, "Preparing texture package", `${resolver.quality.terrain}px terrain`);
+    await nextMacrotask();
+    throwIfAborted(payload.signal);
+
+    const totalTerrainMeshes = payload.biomeGroups.reduce(
+      (acc, bg) => acc + bg.terrainMeshes.length,
+      0
+    );
+    const totalBiomeGroups = Math.max(1, payload.biomeGroups.length);
+    const terrainSpan = totalTerrainMeshes > 0 ? 64 : 0;
+    const texStart = 2 + terrainSpan;
+    const texSpan = 85 - texStart;
+
+    // Pass 1: Bake & PNG-encode terrain chunks with smooth row-level progress
+    let terrainIdx = 0;
     for (const bg of payload.biomeGroups) {
       const dir = bg.biomeName.toLowerCase().replace(/[^\w.-]+/g, "_");
-
       for (const tm of bg.terrainMeshes) {
-        const canvas = await resolver.getTerrainCanvas(tm);
+        throwIfAborted(payload.signal);
+        const curIdx = terrainIdx;
+        const label = `Chunk ${curIdx + 1} / ${totalTerrainMeshes} (${resolver.quality.terrain}px)`;
+        report(
+          2 + (curIdx / Math.max(1, totalTerrainMeshes)) * terrainSpan,
+          "Baking terrain textures",
+          `${label} — 0%`
+        );
+        const canvas = await resolver.getTerrainCanvas(tm, (frac) => {
+          const pct =
+            2 +
+            ((curIdx + frac * 0.88) / Math.max(1, totalTerrainMeshes)) *
+              terrainSpan;
+          report(
+            pct,
+            "Baking terrain textures",
+            `${label} — ${Math.round(frac * 100)}%`
+          );
+        });
+        report(
+          2 + ((curIdx + 0.92) / Math.max(1, totalTerrainMeshes)) * terrainSpan,
+          "Encoding terrain PNG",
+          label
+        );
         await addCanvas(
           `${dir}/${(tm.name || "zone").toLowerCase().replace(/[^\w.-]+/g, "_")}_albedo.png`,
           canvas
         );
+        terrainIdx++;
       }
+    }
+
+    // Pass 2: Export water, foliage, and rock textures per biome
+    for (let bIdx = 0; bIdx < payload.biomeGroups.length; bIdx++) {
+      throwIfAborted(payload.signal);
+      const bg = payload.biomeGroups[bIdx];
+      const dir = bg.biomeName.toLowerCase().replace(/[^\w.-]+/g, "_");
+      const basePct = texStart + (bIdx / totalBiomeGroups) * texSpan;
+
+      report(
+        basePct,
+        "Encoding biome textures",
+        `${bg.biomeName} (${bIdx + 1} / ${totalBiomeGroups})`
+      );
+      await nextMacrotask();
 
       const repPoolMesh = bg.poolMesh ?? bg.poolMeshes?.[0] ?? null;
       if (repPoolMesh) {
         const pMat = repPoolMesh.material as THREE.MeshStandardMaterial;
         await addCanvas(
           `${dir}/${bg.poolKind}_pool_albedo.png`,
-          resolver.getCanvasForTexture(pMat?.map, "water")
+          await resolver.getCanvasForTextureAsync(pMat?.map, "water")
         );
         if (pMat?.emissiveMap) {
           await addCanvas(
             `${dir}/${bg.poolKind}_pool_emissive.png`,
-            resolver.getCanvasForTexture(pMat.emissiveMap, "water")
+            await resolver.getCanvasForTextureAsync(pMat.emissiveMap, "water")
           );
         }
         if (pMat?.bumpMap) {
           await addCanvas(
             `${dir}/${bg.poolKind}_pool_bump.png`,
-            resolver.getCanvasForTexture(pMat.bumpMap, "water")
+            await resolver.getCanvasForTextureAsync(pMat.bumpMap, "water")
           );
         }
       }
@@ -1715,12 +2199,12 @@ export async function exportSceneTexturesZip(
         const rMat = bg.riverMeshes[0].material as THREE.MeshStandardMaterial;
         await addCanvas(
           `${dir}/river_water_albedo.png`,
-          resolver.getCanvasForTexture(rMat?.map, "water")
+          await resolver.getCanvasForTextureAsync(rMat?.map, "water")
         );
         if (rMat?.bumpMap) {
           await addCanvas(
             `${dir}/river_water_bump.png`,
-            resolver.getCanvasForTexture(rMat.bumpMap, "water")
+            await resolver.getCanvasForTextureAsync(rMat.bumpMap, "water")
           );
         }
       }
@@ -1732,12 +2216,12 @@ export async function exportSceneTexturesZip(
           .replace(/[^\w.-]+/g, "_");
         await addCanvas(
           `${dir}/${wBase}.png`,
-          resolver.getCanvasForTexture(wMat?.map, "water")
+          await resolver.getCanvasForTextureAsync(wMat?.map, "water")
         );
         if (wMat?.bumpMap) {
           await addCanvas(
             `${dir}/${wBase}_bump.png`,
-            resolver.getCanvasForTexture(wMat.bumpMap, "water")
+            await resolver.getCanvasForTextureAsync(wMat.bumpMap, "water")
           );
         }
       }
@@ -1746,11 +2230,14 @@ export async function exportSceneTexturesZip(
         const barkSrc = payload.customOverrides.bark ?? payload.textures.bark;
         await addCanvas(
           `${dir}/bark.png`,
-          resolver.getCanvasForTexture(barkSrc, "foliage")
+          await resolver.getCanvasForTextureAsync(barkSrc, "foliage")
         );
         await addCanvas(
           `${dir}/bark_bump.png`,
-          resolver.getCanvasForTexture(payload.textures.barkBump, "foliage")
+          await resolver.getCanvasForTextureAsync(
+            payload.textures.barkBump,
+            "foliage"
+          )
         );
       }
       if (bg.pineFoliage) {
@@ -1759,7 +2246,7 @@ export async function exportSceneTexturesZip(
           : payload.customOverrides.pine ?? payload.textures.pine;
         await addCanvas(
           `${dir}/${bg.snowFoliage ? "snow_pine_needles" : "pine_needles"}.png`,
-          resolver.getCanvasForTexture(pineTex, "foliage")
+          await resolver.getCanvasForTextureAsync(pineTex, "foliage")
         );
       }
       if (bg.broadCanopy) {
@@ -1768,17 +2255,23 @@ export async function exportSceneTexturesZip(
           : payload.customOverrides.broadleaf ?? payload.textures.broadleaf;
         await addCanvas(
           `${dir}/${bg.snowFoliage ? "snow_broadleaf" : "broadleaf_canopy"}.png`,
-          resolver.getCanvasForTexture(broadTex, "foliage")
+          await resolver.getCanvasForTextureAsync(broadTex, "foliage")
         );
       }
       if (bg.cacti) {
         await addCanvas(
           `${dir}/cactus.png`,
-          resolver.getCanvasForTexture(payload.textures.cactus, "foliage")
+          await resolver.getCanvasForTextureAsync(
+            payload.textures.cactus,
+            "foliage"
+          )
         );
         await addCanvas(
           `${dir}/cactus_bump.png`,
-          resolver.getCanvasForTexture(payload.textures.cactusBump, "foliage")
+          await resolver.getCanvasForTextureAsync(
+            payload.textures.cactusBump,
+            "foliage"
+          )
         );
       }
       for (const sm of bg.stoneMeshes) {
@@ -1788,25 +2281,31 @@ export async function exportSceneTexturesZip(
           .replace(/[^\w.-]+/g, "_");
         await addCanvas(
           `${dir}/${sBase}.png`,
-          resolver.getCanvasForTexture(sMat?.map, "rocks")
+          await resolver.getCanvasForTextureAsync(sMat?.map, "rocks")
         );
         if (sMat?.bumpMap) {
           await addCanvas(
             `${dir}/${sBase}_bump.png`,
-            resolver.getCanvasForTexture(sMat.bumpMap, "rocks")
+            await resolver.getCanvasForTextureAsync(sMat.bumpMap, "rocks")
           );
         }
       }
       if (bg.lilypads) {
         await addCanvas(
           `${dir}/lilypad.png`,
-          resolver.getCanvasForTexture(payload.textures.lilypad, "foliage")
+          await resolver.getCanvasForTextureAsync(
+            payload.textures.lilypad,
+            "foliage"
+          )
         );
       }
       if (bg.lotusBlossoms) {
         await addCanvas(
           `${dir}/lotus_blossom.png`,
-          resolver.getCanvasForTexture(payload.textures.lotus, "foliage")
+          await resolver.getCanvasForTextureAsync(
+            payload.textures.lotus,
+            "foliage"
+          )
         );
       }
     }
@@ -1830,14 +2329,43 @@ export async function exportSceneTexturesZip(
       );
     }
 
-    const zipBlob = buildZipBlob(entries);
+    report(86, "Packaging .ZIP archive", `${entries.length} textures`);
+    await nextMacrotask();
+    const zipBlob = await buildZipBlobAsync(
+      entries,
+      (frac) => {
+        report(
+          86 + frac * 10,
+          "Packaging .ZIP archive",
+          `${Math.round(frac * 100)}% (${entries.length} files)`
+        );
+      },
+      payload.signal
+    );
+
     const filename = `terragen_textures_${payload.seed}.zip`;
+    report(97, "Saving file", filename);
+    await nextMacrotask();
     const res = await saveBlobFile(zipBlob, filename);
+    report(
+      100,
+      res.cancelled ? "Export cancelled" : "Export complete",
+      res.filename
+    );
     return {
       filename: res.filename,
       count: entries.length,
       cancelled: res.cancelled,
     };
+  } catch (err) {
+    if (isExportCancelledError(err)) {
+      return {
+        filename: `terragen_textures_${payload.seed}.zip`,
+        count: 0,
+        cancelled: true,
+      };
+    }
+    throw err;
   } finally {
     resolver.dispose();
   }
@@ -1863,6 +2391,14 @@ export async function exportSceneMaterialsMat(
   const writtenMatPaths = new Set<string>();
   let textureCount = 0;
   let materialCount = 0;
+  const report = (percent: number, stage: string, detail?: string) => {
+    payload.onProgress?.({
+      format: "MAT",
+      percent: Math.max(0, Math.min(100, Math.round(percent))),
+      stage,
+      detail,
+    });
+  };
 
   const sanitize = (s: string) =>
     s
@@ -1878,11 +2414,13 @@ export async function exportSceneMaterialsMat(
     isNormalFromHeight: boolean,
     alphaIsTransparency: boolean
   ): Promise<string | undefined> => {
+    throwIfAborted(payload.signal);
     if (!canvas || typeof canvas.toBlob !== "function") return undefined;
     const pngPath = `Textures/${relTexName}.png`;
     const guid = deterministicUnityGuid(`${payload.seed}:${pngPath}`);
     if (!writtenTexPaths.has(pngPath)) {
       const pngBytes = await canvasToUint8Array(canvas);
+      throwIfAborted(payload.signal);
       if (pngBytes.length === 0) return undefined;
       writtenTexPaths.add(pngPath);
       textureCount++;
@@ -1908,8 +2446,10 @@ export async function exportSceneMaterialsMat(
     stdMat: THREE.MeshStandardMaterial | null | undefined,
     category: keyof ExportTextureQualitySettings,
     terrainMesh?: THREE.Mesh,
-    alphaCutout?: boolean
+    alphaCutout?: boolean,
+    onTerrainProgress?: (fraction: number) => void
   ) => {
+    throwIfAborted(payload.signal);
     if (!stdMat) return;
     const cleanName = sanitize(matBaseName);
     const matPath = `Materials/${cleanName}.mat`;
@@ -1923,7 +2463,10 @@ export async function exportSceneMaterialsMat(
 
     if (terrainMesh) {
       if (stdMat.map) {
-        const hiTerrain = await resolver.getTerrainCanvas(terrainMesh);
+        const hiTerrain = await resolver.getTerrainCanvas(
+          terrainMesh,
+          onTerrainProgress
+        );
         assigned.mainTexGuid = await ensureTextureEntry(
           `${cleanName}_albedo`,
           hiTerrain,
@@ -1935,7 +2478,7 @@ export async function exportSceneMaterialsMat(
       }
     } else {
       if (stdMat.map) {
-        const c = resolver.getCanvasForTexture(stdMat.map, category);
+        const c = await resolver.getCanvasForTextureAsync(stdMat.map, category);
         assigned.mainTexGuid = await ensureTextureEntry(
           `${cleanName}_albedo`,
           c,
@@ -1946,7 +2489,10 @@ export async function exportSceneMaterialsMat(
         );
       }
       if (stdMat.bumpMap) {
-        const c = resolver.getCanvasForTexture(stdMat.bumpMap, category);
+        const c = await resolver.getCanvasForTextureAsync(
+          stdMat.bumpMap,
+          category
+        );
         assigned.bumpMapGuid = await ensureTextureEntry(
           `${cleanName}_normal`,
           c,
@@ -1957,7 +2503,10 @@ export async function exportSceneMaterialsMat(
         );
       }
       if (stdMat.emissiveMap) {
-        const c = resolver.getCanvasForTexture(stdMat.emissiveMap, category);
+        const c = await resolver.getCanvasForTextureAsync(
+          stdMat.emissiveMap,
+          category
+        );
         assigned.emissionMapGuid = await ensureTextureEntry(
           `${cleanName}_emissive`,
           c,
@@ -1983,17 +2532,71 @@ export async function exportSceneMaterialsMat(
   };
 
   try {
+    report(
+      1,
+      "Preparing Unity .MAT package",
+      `${resolver.quality.terrain}px terrain`
+    );
+    await nextMacrotask();
+    throwIfAborted(payload.signal);
+
+    const totalTerrainMeshes = payload.biomeGroups.reduce(
+      (acc, bg) => acc + bg.terrainMeshes.length,
+      0
+    );
+    const totalBiomeGroups = Math.max(1, payload.biomeGroups.length);
+    const terrainSpan = totalTerrainMeshes > 0 ? 64 : 0;
+    const matStart = 2 + terrainSpan;
+    const matSpan = 85 - matStart;
+
+    // Pass 1: Terrain materials & high-res terrain textures
+    let terrainIdx = 0;
     for (const bg of payload.biomeGroups) {
       const bKey = sanitize(bg.biomeName);
-
       for (const tm of bg.terrainMeshes) {
+        throwIfAborted(payload.signal);
+        const curIdx = terrainIdx;
+        const label = `Chunk ${curIdx + 1} / ${totalTerrainMeshes} (${resolver.quality.terrain}px)`;
+        report(
+          2 + (curIdx / Math.max(1, totalTerrainMeshes)) * terrainSpan,
+          "Baking terrain materials",
+          `${label} — 0%`
+        );
         await emitMaterial(
           `${tm.name || `${bKey}_Terrain`}`,
           tm.material as THREE.MeshStandardMaterial,
           "terrain",
-          tm
+          tm,
+          false,
+          (frac) => {
+            const pct =
+              2 +
+              ((curIdx + frac * 0.9) / Math.max(1, totalTerrainMeshes)) *
+                terrainSpan;
+            report(
+              pct,
+              "Baking terrain materials",
+              `${label} — ${Math.round(frac * 100)}%`
+            );
+          }
         );
+        terrainIdx++;
       }
+    }
+
+    // Pass 2: Water, foliage, and rock Unity materials + assigned textures
+    for (let bIdx = 0; bIdx < payload.biomeGroups.length; bIdx++) {
+      throwIfAborted(payload.signal);
+      const bg = payload.biomeGroups[bIdx];
+      const bKey = sanitize(bg.biomeName);
+      const basePct = matStart + (bIdx / totalBiomeGroups) * matSpan;
+
+      report(
+        basePct,
+        "Building Unity .MAT materials",
+        `${bg.biomeName} (${bIdx + 1} / ${totalBiomeGroups})`
+      );
+      await nextMacrotask();
 
       const repPoolMesh = bg.poolMesh ?? bg.poolMeshes?.[0] ?? null;
       if (repPoolMesh) {
@@ -2091,15 +2694,49 @@ export async function exportSceneMaterialsMat(
       }
     }
 
-    const zipBlob = buildZipBlob(entries);
+    report(
+      86,
+      "Packaging Unity .MAT archive",
+      `${materialCount} materials, ${textureCount} textures`
+    );
+    await nextMacrotask();
+    const zipBlob = await buildZipBlobAsync(
+      entries,
+      (frac) => {
+        report(
+          86 + frac * 10,
+          "Packaging Unity .MAT archive",
+          `${Math.round(frac * 100)}% (${entries.length} files)`
+        );
+      },
+      payload.signal
+    );
+
     const filename = `terragen_materials_${payload.seed}.zip`;
+    report(97, "Saving file", filename);
+    await nextMacrotask();
     const res = await saveBlobFile(zipBlob, filename);
+    report(
+      100,
+      res.cancelled ? "Export cancelled" : "Export complete",
+      res.filename
+    );
     return {
       filename: res.filename,
       materialCount,
       textureCount,
       cancelled: res.cancelled,
     };
+  } catch (err) {
+    if (isExportCancelledError(err)) {
+      return {
+        filename: `terragen_materials_${payload.seed}.zip`,
+        materialCount: 0,
+        textureCount: 0,
+        cancelled: true,
+      };
+    }
+    throw err;
   } finally {
     resolver.dispose();
   }

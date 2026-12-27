@@ -73,6 +73,7 @@ import {
   CameraPresetId,
   DockPosition,
   DockTabId,
+  ExportProgress,
   ExportTextureQualitySettings,
   ExportTextureResolution,
   GraphicsQuality,
@@ -230,6 +231,7 @@ interface ControlDockProps {
   onExportZip: () => void;
   exportQuality: ExportTextureQualitySettings;
   onExportQualityChange: (next: ExportTextureQualitySettings) => void;
+  exportProgress?: ExportProgress | null;
 }
 
 interface SliderRowProps {
@@ -372,6 +374,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   onExportZip,
   exportQuality,
   onExportQualityChange,
+  exportProgress,
 }) => {
   const { mode, colors, toggleMode } = useExpressiveTheme();
   const [projectName, setProjectName] = useState("");
@@ -4563,6 +4566,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                 </button>
                 <button
                   type="button"
+                  disabled={Boolean(exportProgress)}
                   title="Export .GLB"
                   aria-label="Export .GLB"
                   onClick={onExportGLB}
@@ -4570,14 +4574,19 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                     backgroundColor: colors.buttonPrimary,
                     color: colors.buttonPrimaryText,
                   }}
-                  className="w-full py-1.5 inline-flex items-center justify-center gap-1.5 rounded-full text-xs font-semibold cursor-pointer hover:opacity-90"
+                  className="w-full py-1.5 inline-flex items-center justify-center gap-1.5 rounded-full text-xs font-semibold cursor-pointer hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Export .GLB</span>
+                  <span>
+                    {exportProgress
+                      ? `Exporting .${exportProgress.format} (${Math.round(exportProgress.percent)}%)`
+                      : "Export .GLB"}
+                  </span>
                 </button>
                 <div className="grid grid-cols-3 gap-1">
                   <button
                     type="button"
+                    disabled={Boolean(exportProgress)}
                     title="Export .FBX"
                     aria-label="Export .FBX"
                     onClick={onExportFBX}
@@ -4585,13 +4594,14 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                       backgroundColor: colors.nestedElementSurface,
                       color: colors.textPrimary,
                     }}
-                    className="inline-flex items-center justify-center gap-1 rounded-full py-1 text-[10px] font-semibold cursor-pointer hover:opacity-85"
+                    className="inline-flex items-center justify-center gap-1 rounded-full py-1 text-[10px] font-semibold cursor-pointer hover:opacity-85 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <Box className="w-3 h-3" />
                     <span>.FBX</span>
                   </button>
                   <button
                     type="button"
+                    disabled={Boolean(exportProgress)}
                     title="Export Unity .MAT with assigned textures"
                     aria-label="Export .MAT"
                     onClick={onExportMat}
@@ -4599,13 +4609,14 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                       backgroundColor: colors.nestedElementSurface,
                       color: colors.textPrimary,
                     }}
-                    className="inline-flex items-center justify-center gap-1 rounded-full py-1 text-[10px] font-semibold cursor-pointer hover:opacity-85"
+                    className="inline-flex items-center justify-center gap-1 rounded-full py-1 text-[10px] font-semibold cursor-pointer hover:opacity-85 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <Layers className="w-3 h-3" />
                     <span>.MAT</span>
                   </button>
                   <button
                     type="button"
+                    disabled={Boolean(exportProgress)}
                     title="Export Textures .ZIP"
                     aria-label="Export Textures .ZIP"
                     onClick={onExportZip}
@@ -4613,7 +4624,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                       backgroundColor: colors.nestedElementSurface,
                       color: colors.textPrimary,
                     }}
-                    className="inline-flex items-center justify-center gap-1 rounded-full py-1 text-[10px] font-semibold cursor-pointer hover:opacity-85"
+                    className="inline-flex items-center justify-center gap-1 rounded-full py-1 text-[10px] font-semibold cursor-pointer hover:opacity-85 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <Package className="w-3 h-3" />
                     <span>.ZIP</span>

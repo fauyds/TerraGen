@@ -24,6 +24,18 @@ export interface ExportTextureQualitySettings {
   rocks: ExportTextureResolution;
 }
 
+export type ExportFormatId = "GLB" | "FBX" | "MAT" | "ZIP" | "JSON";
+
+export interface ExportProgress {
+  format: ExportFormatId;
+  percent: number;
+  stage: string;
+  detail?: string;
+  indeterminate?: boolean;
+}
+
+export type ExportProgressCallback = (progress: ExportProgress) => void;
+
 export type CameraPresetId = "overview" | "clearing" | "canopy" | "zone";
 
 export type PuddleMode = "auto" | "meadow" | "custom";
