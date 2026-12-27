@@ -1714,18 +1714,20 @@ function SylvanWorldApp({
       const variant = mountainGenVariantRef.current++;
       const generated = generateMountainsForZones(targetZones, curr.seed, {
         height: curr.landformHeight,
-        roughness: curr.landformRoughness,
         variant,
       });
       if (generated.length === 0) return;
 
       const halfZone = 32;
-      const isInTargetZones = (cx: number, cz: number): boolean =>
-        targetZones.some(
+      const overlapsTargetZones = (c: BrushCircle): boolean => {
+        const rx = (c.rx ?? c.radius) * 0.25;
+        const rz = (c.rz ?? c.radius) * 0.25;
+        return targetZones.some(
           (z) =>
-            Math.abs(cx - z.gx * 64) <= halfZone &&
-            Math.abs(cz - z.gz * 64) <= halfZone
+            Math.abs(c.x - z.gx * 64) <= halfZone + rx &&
+            Math.abs(c.z - z.gz * 64) <= halfZone + rz
         );
+      };
 
       setWorldState((prev) => {
         const kept = prev.landformFeatures
@@ -1734,7 +1736,7 @@ function SylvanWorldApp({
               return lf;
             }
             const remainingCircles = lf.circles.filter(
-              (c) => !isInTargetZones(c.x, c.z)
+              (c) => !overlapsTargetZones(c)
             );
             return remainingCircles.length > 0
               ? { ...lf, circles: remainingCircles }

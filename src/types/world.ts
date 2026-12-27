@@ -80,6 +80,8 @@ export interface BrushCircle {
   x: number;
   z: number;
   radius: number;
+  rx?: number;
+  rz?: number;
 }
 
 export interface DrawnBiomeRegion {
@@ -150,6 +152,7 @@ export interface LandformFeature {
   roughness: number;
   fillLevel: number;
   circles: BrushCircle[];
+  summit?: { x: number; z: number; maxSpan: number };
 }
 
 export interface SculptStroke {

@@ -2313,17 +2313,19 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                         onUpdateState({ landformHeight })
                       }
                     />
-                    <SliderRow
-                      label="Roughness"
-                      valueLabel={`${Math.round(state.landformRoughness * 100)}%`}
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      value={state.landformRoughness}
-                      onChange={(landformRoughness) =>
-                        onUpdateState({ landformRoughness })
-                      }
-                    />
+                    {state.landformKind !== "mountain" && (
+                      <SliderRow
+                        label="Roughness"
+                        valueLabel={`${Math.round(state.landformRoughness * 100)}%`}
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={state.landformRoughness}
+                        onChange={(landformRoughness) =>
+                          onUpdateState({ landformRoughness })
+                        }
+                      />
+                    )}
                   </div>
 
                   {state.landformKind === "mountain" ? (
@@ -3549,38 +3551,17 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                           )}
                         </div>
                       </div>
-                      <div
-                        className={`grid ${
-                          isSideDock
-                            ? "grid-cols-1 gap-y-2"
-                            : "grid-cols-2 gap-x-3.5 gap-y-2"
-                        }`}
-                      >
-                        <SliderRow
-                          label="Peak Height"
-                          valueLabel={`${state.landformHeight.toFixed(0)}m`}
-                          min={6}
-                          max={34}
-                          step={1}
-                          value={state.landformHeight}
-                          onChange={(landformHeight) =>
-                            onUpdateState({ landformHeight })
-                          }
-                        />
-                        <SliderRow
-                          label="Ridge Crags"
-                          valueLabel={`${Math.round(
-                            state.landformRoughness * 100
-                          )}%`}
-                          min={10}
-                          max={100}
-                          step={5}
-                          value={Math.round(state.landformRoughness * 100)}
-                          onChange={(pct) =>
-                            onUpdateState({ landformRoughness: pct / 100 })
-                          }
-                        />
-                      </div>
+                      <SliderRow
+                        label="Peak Height"
+                        valueLabel={`${state.landformHeight.toFixed(0)}m`}
+                        min={6}
+                        max={34}
+                        step={1}
+                        value={state.landformHeight}
+                        onChange={(landformHeight) =>
+                          onUpdateState({ landformHeight })
+                        }
+                      />
                       <div
                         className={`grid ${
                           isSideDock

@@ -269,17 +269,35 @@ export function normalizeWorldState(raw: Partial<WorldState>): WorldState {
                 lf.kind === "mud_volcano" ||
                 lf.kind === "volcano")
           )
-          .map((lf, idx) => ({
-            id: typeof lf.id === "string" ? lf.id : `landform_${idx}`,
-            kind: lf.kind,
-            height: Number.isFinite(lf.height) ? lf.height : 12.0,
-            craterDepth: Number.isFinite(lf.craterDepth)
-              ? lf.craterDepth
-              : 0.55,
-            roughness: Number.isFinite(lf.roughness) ? lf.roughness : 0.55,
-            fillLevel: Number.isFinite(lf.fillLevel) ? lf.fillLevel : 0.65,
-            circles: lf.circles,
-          }))
+          .map((lf, idx) => {
+            const baseFeature = {
+              id: typeof lf.id === "string" ? lf.id : `landform_${idx}`,
+              kind: lf.kind,
+              height: Number.isFinite(lf.height) ? lf.height : 12.0,
+              craterDepth: Number.isFinite(lf.craterDepth)
+                ? lf.craterDepth
+                : 0.55,
+              roughness: Number.isFinite(lf.roughness) ? lf.roughness : 0.55,
+              fillLevel: Number.isFinite(lf.fillLevel) ? lf.fillLevel : 0.65,
+              circles: lf.circles,
+            };
+            if (
+              lf.summit &&
+              Number.isFinite(lf.summit.x) &&
+              Number.isFinite(lf.summit.z) &&
+              Number.isFinite(lf.summit.maxSpan)
+            ) {
+              return {
+                ...baseFeature,
+                summit: {
+                  x: lf.summit.x,
+                  z: lf.summit.z,
+                  maxSpan: lf.summit.maxSpan,
+                },
+              };
+            }
+            return baseFeature;
+          })
       : [],
     mountainPathsEnabled:
       typeof raw.mountainPathsEnabled === "boolean"

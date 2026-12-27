@@ -268,16 +268,17 @@ export function smoothPolyline(
 }
 
 /**
- * Generates realistic multi-tiered procedural mountain ranges across one or more
- * selected chunks. Orthogonally adjacent selected chunks are bridged with saddle
- * ridges across their shared borders so multi-chunk selections form one unified range.
+ * Generates ONE unified mountain spanning each connected group of selected chunks:
+ * - 1 chunk -> 1 clean mountain filling that chunk
+ * - 2+ connected chunks (2x1, 2x2, 3x2, L-shape, etc.) -> 1 single grand mountain
+ *   spanning all selected connected chunks together.
  */
 export function generateMountainsForZones(
   zones: ZoneConfig[],
   seed: number,
   options: {
     height: number;
-    roughness: number;
+    roughness?: number;
     variant?: number;
   }
 ): LandformFeature[] {
@@ -285,9 +286,7 @@ export function generateMountainsForZones(
 
   const variant = options.variant ?? 0;
   const baseHeight = Math.max(4, Math.min(36, options.height));
-  const roughness = Math.max(0.1, Math.min(1, options.roughness));
 
-  // Canonical sort & group selected zones into 4-connected components
   const sorted = [...zones].sort((a, b) => a.gz - b.gz || a.gx - b.gx);
   const byKey = new Map<string, ZoneConfig>();
   for (let i = 0; i < sorted.length; i++) {
@@ -295,6 +294,8 @@ export function generateMountainsForZones(
     byKey.set(makeZoneKey(z.gx, z.gz), z);
   }
 
+  // Group selected chunks into 4-connected components so each connected selection
+  // (whether 1 chunk, 2 chunks, or many chunks) forms ONE single unified mountain.
   const visited = new Set<string>();
   const components: ZoneConfig[][] = [];
   for (let i = 0; i < sorted.length; i++) {
@@ -329,137 +330,104 @@ export function generateMountainsForZones(
   const ts = Date.now();
 
   components.forEach((comp, compIdx) => {
-    const compKeys = new Set<string>(
-      comp.map((z) => makeZoneKey(z.gx, z.gz))
-    );
-    const anchor = comp[0];
+    let minGx = Infinity;
+    let maxGx = -Infinity;
+    let minGz = Infinity;
+    let maxGz = -Infinity;
+    for (let i = 0; i < comp.length; i++) {
+      const z = comp[i];
+      if (z.gx < minGx) minGx = z.gx;
+      if (z.gx > maxGx) maxGx = z.gx;
+      if (z.gz < minGz) minGz = z.gz;
+      if (z.gz > maxGz) maxGz = z.gz;
+    }
+
+    const cols = maxGx - minGx + 1;
+    const rows = maxGz - minGz + 1;
+    const isRect = comp.length === cols * rows;
+
+    const minWX = minGx * ZONE_SIZE - halfZone;
+    const maxWX = maxGx * ZONE_SIZE + halfZone;
+    const minWZ = minGz * ZONE_SIZE - halfZone;
+    const maxWZ = maxGz * ZONE_SIZE + halfZone;
+    const spanX = maxWX - minWX;
+    const spanZ = maxWZ - minWZ;
+
     const rng = mulberry32(
       hashZoneSeed(
         seed,
-        anchor.gx,
-        anchor.gz,
+        minGx,
+        minGz,
         9403 + variant * 197 + compIdx * 41 + comp.length * 17
       )
     );
 
-    const summitCircles: BrushCircle[] = [];
-    const ridgeCircles: BrushCircle[] = [];
-    const foothillCircles: BrushCircle[] = [];
+    if (isRect) {
+      // Single unified elliptical mountain spanning 1 chunk, 2x1, 1x2, 2x2, 3x2, etc.
+      const jitterX = (rng() - 0.5) * Math.min(7.5, spanX * 0.08);
+      const jitterZ = (rng() - 0.5) * Math.min(7.5, spanZ * 0.08);
+      const cx = (minWX + maxWX) * 0.5 + jitterX;
+      const cz = (minWZ + maxWZ) * 0.5 + jitterZ;
+      const rx = spanX * (0.455 + rng() * 0.028);
+      const rz = spanZ * (0.455 + rng() * 0.028);
 
-    const chunkMainPeaks = new Map<
-      string,
-      { x: number; z: number; radius: number }
-    >();
-
-    // 1. Place ONE cohesive mountain per selected chunk (centered near chunk middle
-    //    with a broad sweeping base + tight organic shoulders around that same summit).
-    for (let i = 0; i < comp.length; i++) {
-      const z = comp[i];
-      const zc = getZoneCenter(z.gx, z.gz);
-      const zKey = makeZoneKey(z.gx, z.gz);
-
-      const mx = zc.x + (rng() - 0.5) * 9.0;
-      const mz = zc.z + (rng() - 0.5) * 9.0;
-      const baseR = 23.5 + rng() * 4.2;
-      summitCircles.push({ x: mx, z: mz, radius: baseR });
-      chunkMainPeaks.set(zKey, { x: mx, z: mz, radius: baseR });
-
-      // 2 tight organic shoulder buttresses tucked into the same mountain mass
-      // so the silhouette looks rugged and natural while staying ONE single mountain.
-      const baseAng = rng() * Math.PI * 2;
-      for (let s = 0; s < 2; s++) {
-        const sa = baseAng + s * (2.35 + rng() * 1.4);
-        const sd = 4.8 + rng() * 3.4;
-        const sx = Math.max(
-          zc.x - halfZone + 12,
-          Math.min(zc.x + halfZone - 12, mx + Math.cos(sa) * sd)
-        );
-        const sz = Math.max(
-          zc.z - halfZone + 12,
-          Math.min(zc.z + halfZone - 12, mz + Math.sin(sa) * sd)
-        );
-        ridgeCircles.push({ x: sx, z: sz, radius: baseR * (0.76 + rng() * 0.14) });
-      }
-    }
-
-    // 2. When 2+ adjacent chunks are selected together, bridge their peaks cleanly
-    //    across the shared border so the mountains stick together into one connected massif.
-    for (let i = 0; i < comp.length; i++) {
-      const z = comp[i];
-      const zKey = makeZoneKey(z.gx, z.gz);
-      const pA = chunkMainPeaks.get(zKey);
-      if (!pA) continue;
-
-      const neighborOffsets: Array<[number, number]> = [
-        [1, 0],
-        [0, 1],
-      ];
-      for (let d = 0; d < neighborOffsets.length; d++) {
-        const nk = `${z.gx + neighborOffsets[d][0]},${z.gz + neighborOffsets[d][1]}`;
-        if (!compKeys.has(nk)) continue;
-        const pB = chunkMainPeaks.get(nk);
-        if (!pB) continue;
-
-        const dx = pB.x - pA.x;
-        const dz = pB.z - pA.z;
-        const len = Math.hypot(dx, dz) || 1;
-        const nx = -dz / len;
-        const nz = dx / len;
-        const avgR = (pA.radius + pB.radius) * 0.5;
-
-        // Smooth saddle ridge & broad connecting base linking peak A to peak B
-        const saddleSteps = [0.3, 0.5, 0.7];
-        for (let st = 0; st < saddleSteps.length; st++) {
-          const u = saddleSteps[st];
-          const jitter = (rng() - 0.5) * 4.5;
-          const bx = pA.x + dx * u + nx * jitter;
-          const bz = pA.z + dz * u + nz * jitter;
-          const isMid = st === 1;
-          ridgeCircles.push({
-            x: bx,
-            z: bz,
-            radius: avgR * (isMid ? 0.88 : 0.8),
-          });
-          foothillCircles.push({
-            x: bx + nx * (rng() - 0.5) * 4.0,
-            z: bz + nz * (rng() - 0.5) * 4.0,
-            radius: avgR * (isMid ? 1.05 : 0.94),
-          });
-        }
-      }
-    }
-
-    if (foothillCircles.length > 0) {
       out.push({
-        id: `gen_mtn_${ts}_${variant}_${compIdx}_base`,
-        kind: "mountain",
-        height: Math.max(3.8, baseHeight * 0.54),
-        craterDepth: 0,
-        roughness: Math.max(0.15, roughness * 0.82),
-        fillLevel: 0,
-        circles: foothillCircles,
-      });
-    }
-    if (ridgeCircles.length > 0) {
-      out.push({
-        id: `gen_mtn_${ts}_${variant}_${compIdx}_ridge`,
-        kind: "mountain",
-        height: Math.max(5.2, baseHeight * 0.72),
-        craterDepth: 0,
-        roughness: Math.max(0.2, roughness * 0.92),
-        fillLevel: 0,
-        circles: ridgeCircles,
-      });
-    }
-    if (summitCircles.length > 0) {
-      out.push({
-        id: `gen_mtn_${ts}_${variant}_${compIdx}_summit`,
+        id: `gen_mtn_${ts}_${variant}_c${compIdx}`,
         kind: "mountain",
         height: baseHeight,
         craterDepth: 0,
-        roughness,
+        roughness: 0,
         fillLevel: 0,
-        circles: summitCircles,
+        circles: [{ x: cx, z: cz, radius: Math.max(rx, rz), rx, rz }],
+      });
+    } else {
+      // Non-rectangular connected selection (L-shape, T-shape, etc.):
+      // ONE single summit placed on the chunk nearest the component centroid,
+      // sweeping smoothly across every selected chunk in the shape.
+      let avgX = 0;
+      let avgZ = 0;
+      for (let i = 0; i < comp.length; i++) {
+        const zc = getZoneCenter(comp[i].gx, comp[i].gz);
+        avgX += zc.x;
+        avgZ += zc.z;
+      }
+      avgX /= comp.length;
+      avgZ /= comp.length;
+
+      let hubZone = comp[0];
+      let bestDist = Infinity;
+      for (let i = 0; i < comp.length; i++) {
+        const zc = getZoneCenter(comp[i].gx, comp[i].gz);
+        const d = Math.hypot(zc.x - avgX, zc.z - avgZ);
+        if (d < bestDist) {
+          bestDist = d;
+          hubZone = comp[i];
+        }
+      }
+
+      const hubCenter = getZoneCenter(hubZone.gx, hubZone.gz);
+      const sumX = hubCenter.x + (rng() - 0.5) * 6.0;
+      const sumZ = hubCenter.z + (rng() - 0.5) * 6.0;
+
+      let maxSpan = ZONE_SIZE * 0.55;
+      const circles: BrushCircle[] = [];
+      for (let i = 0; i < comp.length; i++) {
+        const zc = getZoneCenter(comp[i].gx, comp[i].gz);
+        const r = 34.0;
+        circles.push({ x: zc.x, z: zc.z, radius: r });
+        const reach = Math.hypot(zc.x - sumX, zc.z - sumZ) + r * 0.85;
+        if (reach > maxSpan) maxSpan = reach;
+      }
+
+      out.push({
+        id: `gen_mtn_${ts}_${variant}_c${compIdx}`,
+        kind: "mountain",
+        height: baseHeight,
+        craterDepth: 0,
+        roughness: 0,
+        fillLevel: 0,
+        circles,
+        summit: { x: sumX, z: sumZ, maxSpan },
       });
     }
   });
@@ -487,6 +455,7 @@ export interface EvaluatedLandform {
   roughness: number;
   fillLevel: number;
   circles: BrushCircle[];
+  summit?: { x: number; z: number; maxSpan: number };
   craterCenters: Array<{ x: number; z: number; radius: number }>;
   minX: number;
   maxX: number;
@@ -1188,11 +1157,13 @@ export class TerrainEvaluator {
 
       for (let cIdx = 0; cIdx < f.circles.length; cIdx++) {
         const c = f.circles[cIdx];
-        const r = Math.max(2.0, c.radius);
-        if (c.x - r < minX) minX = c.x - r;
-        if (c.x + r > maxX) maxX = c.x + r;
-        if (c.z - r < minZ) minZ = c.z - r;
-        if (c.z + r > maxZ) maxZ = c.z + r;
+        const rx = Math.max(2.0, c.rx ?? c.radius);
+        const rz = Math.max(2.0, c.rz ?? c.radius);
+        const r = Math.max(rx, rz);
+        if (c.x - rx < minX) minX = c.x - rx;
+        if (c.x + rx > maxX) maxX = c.x + rx;
+        if (c.z - rz < minZ) minZ = c.z - rz;
+        if (c.z + rz > maxZ) maxZ = c.z + rz;
 
         if (f.kind === "volcano" || f.kind === "mud_volcano") {
           let tooClose = false;
@@ -1220,6 +1191,7 @@ export class TerrainEvaluator {
         roughness: Math.max(0, Math.min(1, f.roughness)),
         fillLevel: Math.max(0, Math.min(1, f.fillLevel)),
         circles: f.circles,
+        summit: f.summit,
         craterCenters,
         minX,
         maxX,
@@ -1239,33 +1211,51 @@ export class TerrainEvaluator {
     if (x < f.minX || x > f.maxX || z < f.minZ || z > f.maxZ) return null;
 
     let minNormD = Infinity;
+    let smoothFootU = Infinity;
+    const useSmoothUnion =
+      f.kind === "mountain" && Boolean(f.summit) && f.circles.length > 1;
     for (let cIdx = 0; cIdx < f.circles.length; cIdx++) {
       const c = f.circles[cIdx];
-      const r = Math.max(2.0, c.radius);
+      const rx = Math.max(2.0, c.rx ?? c.radius);
+      const rz = Math.max(2.0, c.rz ?? c.radius);
       const dx = x - c.x;
       const dz = z - c.z;
-      if (Math.abs(dx) >= r || Math.abs(dz) >= r) continue;
-      const d = Math.hypot(dx, dz) / r;
+      if (Math.abs(dx) >= rx || Math.abs(dz) >= rz) continue;
+      const d = Math.hypot(dx / rx, dz / rz);
       if (d < minNormD) minNormD = d;
+      if (useSmoothUnion) {
+        if (smoothFootU === Infinity) {
+          smoothFootU = d;
+        } else {
+          const k = 0.24;
+          const h = Math.max(k - Math.abs(smoothFootU - d), 0) / k;
+          smoothFootU = Math.min(smoothFootU, d) - h * h * k * 0.25;
+        }
+      }
     }
     if (minNormD >= 1.0) return null;
 
-    const u = minNormD;
+    const u = useSmoothUnion ? Math.max(0, Math.min(1, smoothFootU)) : minNormD;
     const seed = this.state.seed;
 
     if (f.kind === "mountain") {
+      const gentleContour =
+        1.0 + fbm2D(x * 0.042, z * 0.042, seed + 911 + fIdx * 31, 2) * 0.1;
+      if (f.summit) {
+        const uSummit = Math.min(
+          1.0,
+          Math.hypot(x - f.summit.x, z - f.summit.z) /
+            Math.max(24, f.summit.maxSpan)
+        );
+        const footMask = 1.0 - smoothstep(u);
+        const apron = Math.pow(footMask, 1.3);
+        const spire = Math.pow(Math.max(0, 1.0 - uSummit * 1.04), 1.9) * footMask;
+        const deltaH = f.height * (apron * 0.56 + spire * 0.58) * gentleContour;
+        return { deltaH, normDist: uSummit, craterNorm: 1.0 };
+      }
       const apron = Math.pow(1.0 - smoothstep(u), 1.35);
-      const spire = Math.pow(Math.max(0, 1.0 - u * 1.12), 2.15);
-      const ridge = ridgedFbm2D(
-        x * 0.14,
-        z * 0.14,
-        seed + 881 + fIdx * 53,
-        3
-      );
-      const detail =
-        fbm2D(x * 0.28, z * 0.28, seed + 911 + fIdx * 31, 2) * 0.14;
-      const crag = 0.72 + (ridge * 0.56 + detail) * f.roughness;
-      const deltaH = f.height * (apron * 0.72 + spire * 0.44) * Math.max(0.25, crag);
+      const spire = Math.pow(Math.max(0, 1.0 - u * 1.08), 2.1);
+      const deltaH = f.height * (apron * 0.72 + spire * 0.42) * gentleContour;
       return { deltaH, normDist: u, craterNorm: 1.0 };
     }
 
@@ -1432,12 +1422,21 @@ export class TerrainEvaluator {
       for (let i = 0; i < comp.length; i++) {
         const f = this.evaluatedLandforms[comp[i]];
         if (f.height < maxBaseH * 0.82) continue;
+        if (f.summit) {
+          candidates.push({
+            x: f.summit.x,
+            z: f.summit.z,
+            radius: Math.max(8.0, f.summit.maxSpan * 0.65),
+            h: f.height,
+          });
+          continue;
+        }
         for (let c = 0; c < f.circles.length; c++) {
           const ci = f.circles[c];
           candidates.push({
             x: ci.x,
             z: ci.z,
-            radius: Math.max(4.0, ci.radius),
+            radius: Math.max(4.0, Math.min(ci.rx ?? ci.radius, ci.rz ?? ci.radius)),
             h: f.height,
           });
         }
@@ -1539,7 +1538,8 @@ export class TerrainEvaluator {
       const cl = clusters[cIdx];
       if (x < cl.minX || x > cl.maxX || z < cl.minZ || z > cl.maxZ) continue;
 
-      let rawH = -Infinity;
+      let rawH = 0;
+      let winRawH = -Infinity;
       let winU = 1.0;
       let winR = 14.0;
       let winFeatH = cl.peakHeight;
@@ -1549,24 +1549,43 @@ export class TerrainEvaluator {
         const fIdx = cl.landformIndices[i];
         const f = this.evaluatedLandforms[fIdx];
         const res = this.evalSingleLandform(f, fIdx, x, z);
-        if (!res) continue;
-        if (!clusterHit || res.deltaH > rawH) {
+        if (!res || res.deltaH <= 0.0001) continue;
+        if (!clusterHit) {
           rawH = res.deltaH;
+          clusterHit = true;
+        } else {
+          const effK = Math.min(2.6, Math.min(rawH, res.deltaH) * 1.5);
+          if (effK > 0.001) {
+            const blend = Math.max(effK - Math.abs(rawH - res.deltaH), 0) / effK;
+            rawH = Math.max(rawH, res.deltaH) + blend * blend * effK * 0.25;
+          } else {
+            rawH = Math.max(rawH, res.deltaH);
+          }
+        }
+        if (res.deltaH > winRawH) {
+          winRawH = res.deltaH;
           winU = res.normDist;
           winFeatH = f.height;
-          clusterHit = true;
-          let bestCircleR = 14.0;
-          let bestD = Infinity;
-          for (let ci = 0; ci < f.circles.length; ci++) {
-            const c = f.circles[ci];
-            const r = Math.max(2.0, c.radius);
-            const d = Math.hypot(x - c.x, z - c.z) / r;
-            if (d < bestD) {
-              bestD = d;
-              bestCircleR = r;
+          if (f.summit) {
+            winR = Math.max(14.0, f.summit.maxSpan * 0.75);
+          } else {
+            let bestCircleR = 14.0;
+            let bestD = Infinity;
+            for (let ci = 0; ci < f.circles.length; ci++) {
+              const c = f.circles[ci];
+              const rx = Math.max(2.0, c.rx ?? c.radius);
+              const rz = Math.max(2.0, c.rz ?? c.radius);
+              const dx = x - c.x;
+              const dz = z - c.z;
+              const d = Math.hypot(dx / rx, dz / rz);
+              if (d < bestD) {
+                bestD = d;
+                const grad = Math.hypot(dx / (rx * rx), dz / (rz * rz));
+                bestCircleR = d > 1e-3 && grad > 1e-6 ? d / grad : Math.min(rx, rz);
+              }
             }
+            winR = bestCircleR;
           }
-          winR = bestCircleR;
         }
       }
 
@@ -1751,11 +1770,12 @@ export class TerrainEvaluator {
       }
       for (let cIdx = 0; cIdx < f.circles.length; cIdx++) {
         const c = f.circles[cIdx];
-        const r = Math.max(2.0, c.radius) + extraMargin;
+        const rx = Math.max(2.0, c.rx ?? c.radius) + extraMargin;
+        const rz = Math.max(2.0, c.rz ?? c.radius) + extraMargin;
         const dx = x - c.x;
         const dz = z - c.z;
-        if (Math.abs(dx) >= r || Math.abs(dz) >= r) continue;
-        const u = Math.hypot(dx, dz) / r;
+        if (Math.abs(dx) >= rx || Math.abs(dz) >= rz) continue;
+        const u = Math.hypot(dx / rx, dz / rz);
         if (u < minU) minU = u;
       }
     }
