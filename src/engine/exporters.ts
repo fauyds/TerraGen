@@ -1,8 +1,28 @@
 import * as THREE from "three";
 import { GLTFExporter } from "three/addons/exporters/GLTFExporter.js";
-import { BiomeId } from "../types/world";
-import { CustomTextureOverrides, SharedTextureLibrary } from "./textures";
+import {
+  BiomeId,
+  ExportTextureQualitySettings,
+  ExportTextureResolution,
+  SurfaceZoneCategory,
+} from "../types/world";
+import { TerrainEvaluator } from "./terrainMath";
+import {
+  createZoneTerrainTexture,
+  CustomTextureOverrides,
+  ProceduralExportSurfaceId,
+  renderHighResExportSurface,
+  scaleCanvasHighQuality,
+  SharedTextureLibrary,
+} from "./textures";
 import { saveBlobFile } from "../utils/fileIO";
+
+export const DEFAULT_EXPORT_TEXTURE_QUALITY: ExportTextureQualitySettings = {
+  terrain: 4096,
+  water: 2048,
+  foliage: 1024,
+  rocks: 1024,
+};
 
 export interface BiomeExportGroup {
   biomeId: BiomeId;
@@ -12,6 +32,7 @@ export interface BiomeExportGroup {
   poolKind: "mud" | "ice" | "quicksand" | "bog" | "magma";
   terrainMeshes: THREE.Mesh[];
   poolMesh: THREE.Mesh | null;
+  poolMeshes?: THREE.Mesh[];
   riverMeshes: THREE.Mesh[];
   drawnWaterMeshes: THREE.Mesh[];
   pineTrunk: THREE.InstancedMesh | null;
@@ -29,6 +50,254 @@ export interface ExportScenePayload {
   biomeGroups: BiomeExportGroup[];
   textures: SharedTextureLibrary;
   customOverrides: CustomTextureOverrides;
+  evaluator?: TerrainEvaluator;
+  textureQuality?: ExportTextureQualitySettings;
+  separateSurfaceZones?: boolean;
+}
+
+interface HighResExportResolver {
+  quality: ExportTextureQualitySettings;
+  getTerrainCanvas: (mesh: THREE.Mesh) => Promise<HTMLCanvasElement | null>;
+  getCanvasForTexture: (
+    tex: THREE.Texture | null | undefined,
+    fallbackCategory?: keyof ExportTextureQualitySettings
+  ) => HTMLCanvasElement | null;
+  getThreeTextureForExport: (
+    tex: THREE.Texture | null | undefined,
+    isColor: boolean,
+    fallbackCategory?: keyof ExportTextureQualitySettings
+  ) => THREE.Texture | null;
+  getThreeTerrainTextureForExport: (
+    mesh: THREE.Mesh,
+    fallbackTex: THREE.Texture | null | undefined
+  ) => Promise<THREE.Texture | null>;
+  getMaxSizeForTexture: (
+    tex: THREE.Texture | null | undefined,
+    fallbackCategory?: keyof ExportTextureQualitySettings
+  ) => ExportTextureResolution;
+  dispose: () => void;
+}
+
+const nextMacrotask = () =>
+  new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+function buildHighResExportResolver(
+  payload: ExportScenePayload
+): HighResExportResolver {
+  const quality: ExportTextureQualitySettings =
+    payload.textureQuality ?? DEFAULT_EXPORT_TEXTURE_QUALITY;
+  const lib = payload.textures;
+  const ov = payload.customOverrides;
+
+  // Map every shared viewport texture to its procedural surface id, slot, and quality bucket.
+  type TexSlotInfo = {
+    surface: ProceduralExportSurfaceId;
+    slot: "map" | "bump" | "emissive";
+    category: keyof ExportTextureQualitySettings;
+    override?: THREE.CanvasTexture | null;
+  };
+  const infoMap = new Map<THREE.Texture, TexSlotInfo>();
+  const reg = (
+    tex: THREE.Texture | null | undefined,
+    surface: ProceduralExportSurfaceId,
+    slot: "map" | "bump" | "emissive",
+    category: keyof ExportTextureQualitySettings,
+    override?: THREE.CanvasTexture | null
+  ) => {
+    if (tex) infoMap.set(tex, { surface, slot, category, override });
+  };
+
+  reg(lib.bark, "bark", "map", "foliage", ov.bark);
+  reg(lib.barkBump, "bark", "bump", "foliage");
+  reg(lib.pine, "pine", "map", "foliage", ov.pine);
+  reg(lib.broadleaf, "broadleaf", "map", "foliage", ov.broadleaf);
+  reg(lib.snowPine, "snowPine", "map", "foliage", ov.pine);
+  reg(lib.snowBroadleaf, "snowBroadleaf", "map", "foliage", ov.broadleaf);
+  reg(lib.cactus, "cactus", "map", "foliage");
+  reg(lib.cactusBump, "cactus", "bump", "foliage");
+  reg(lib.lilypad, "lilypad", "map", "foliage");
+  reg(lib.lotus, "lotus", "map", "foliage");
+
+  reg(lib.rock, "rock", "map", "rocks", ov.rock);
+  reg(lib.rockBump, "rock", "bump", "rocks");
+  reg(lib.basalt, "basalt", "map", "rocks");
+  reg(lib.basaltBump, "basalt", "bump", "rocks");
+  reg(lib.sandstone, "sandstone", "map", "rocks");
+  reg(lib.sandstoneBump, "sandstone", "bump", "rocks");
+  reg(lib.slate, "slate", "map", "rocks");
+  reg(lib.slateBump, "slate", "bump", "rocks");
+  reg(lib.crystal, "crystal", "map", "rocks");
+  reg(lib.obsidian, "obsidian", "map", "rocks");
+
+  reg(lib.mud, "mud", "map", "water", ov.mud);
+  reg(lib.mudBump, "mud", "bump", "water");
+  reg(lib.poolIce, "poolIce", "map", "water", ov.mud);
+  reg(lib.poolIceBump, "poolIce", "bump", "water");
+  reg(lib.poolQuicksand, "poolQuicksand", "map", "water", ov.mud);
+  reg(lib.poolQuicksandBump, "poolQuicksand", "bump", "water");
+  reg(lib.poolBog, "poolBog", "map", "water", ov.mud);
+  reg(lib.poolBogBump, "poolBog", "bump", "water");
+  reg(lib.poolMagma, "poolMagma", "map", "water", ov.mud);
+  reg(lib.poolMagmaBump, "poolMagma", "bump", "water");
+  reg(lib.poolMagmaEmissive, "poolMagma", "emissive", "water");
+  reg(lib.riverWater, "riverWater", "map", "water");
+  reg(lib.riverWaterBump, "riverWater", "bump", "water");
+
+  // Also map custom override texture instances themselves back to their quality bucket.
+  if (ov.bark) reg(ov.bark, "bark", "map", "foliage", ov.bark);
+  if (ov.pine) reg(ov.pine, "pine", "map", "foliage", ov.pine);
+  if (ov.broadleaf) reg(ov.broadleaf, "broadleaf", "map", "foliage", ov.broadleaf);
+  if (ov.rock) reg(ov.rock, "rock", "map", "rocks", ov.rock);
+  if (ov.mud) reg(ov.mud, "mud", "map", "water", ov.mud);
+
+  const surfaceCache = new Map<
+    string,
+    { map: HTMLCanvasElement; bump?: HTMLCanvasElement; emissive?: HTMLCanvasElement }
+  >();
+  const terrainCanvasCache = new Map<string, HTMLCanvasElement>();
+  const threeTexCache = new Map<HTMLCanvasElement, THREE.CanvasTexture>();
+
+  const getOrRenderSurface = (
+    surface: ProceduralExportSurfaceId,
+    size: number
+  ) => {
+    const key = `${surface}@${size}`;
+    let set = surfaceCache.get(key);
+    if (!set) {
+      set = renderHighResExportSurface(surface, size);
+      surfaceCache.set(key, set);
+    }
+    return set;
+  };
+
+  const getCanvasForTexture = (
+    tex: THREE.Texture | null | undefined,
+    fallbackCategory: keyof ExportTextureQualitySettings = "foliage"
+  ): HTMLCanvasElement | null => {
+    if (!tex) return null;
+    const info = infoMap.get(tex);
+    const targetSize = info ? quality[info.category] : quality[fallbackCategory];
+
+    // Preserve user custom overrides (upscale cleanly if smaller than selected quality)
+    if (info && info.slot === "map" && info.override && tex === info.override) {
+      const ovCanvas = info.override.image as HTMLCanvasElement | undefined;
+      if (ovCanvas && typeof ovCanvas.getContext === "function") {
+        return scaleCanvasHighQuality(ovCanvas, targetSize);
+      }
+    }
+
+    if (info) {
+      const set = getOrRenderSurface(info.surface, targetSize);
+      return set[info.slot] ?? set.map;
+    }
+
+    const src = tex.image as HTMLCanvasElement | undefined;
+    if (src && typeof src.toBlob === "function") {
+      return src;
+    }
+    return null;
+  };
+
+  const getTerrainCanvas = async (
+    mesh: THREE.Mesh
+  ): Promise<HTMLCanvasElement | null> => {
+    const mat = mesh.material as THREE.MeshStandardMaterial;
+    const zoneKey = mesh.userData?.zoneKey as string | undefined;
+    if (payload.evaluator && zoneKey) {
+      const cached = terrainCanvasCache.get(zoneKey);
+      if (cached) return cached;
+      const zone = payload.evaluator.activeZones.find(
+        (z) => `${z.gx},${z.gz}` === zoneKey
+      );
+      if (zone) {
+        await nextMacrotask();
+        const hiTex = createZoneTerrainTexture(
+          payload.evaluator,
+          zone,
+          1,
+          ov.terrain,
+          ov.path,
+          quality.terrain
+        );
+        const canvas = hiTex.image as HTMLCanvasElement;
+        hiTex.dispose();
+        terrainCanvasCache.set(zoneKey, canvas);
+        return canvas;
+      }
+    }
+    const existing = mat?.map?.image as HTMLCanvasElement | undefined;
+    if (existing && typeof existing.toBlob === "function") {
+      return scaleCanvasHighQuality(existing, quality.terrain);
+    }
+    return null;
+  };
+
+  const wrapCanvas = (
+    canvas: HTMLCanvasElement,
+    template: THREE.Texture | null | undefined,
+    isColor: boolean
+  ): THREE.CanvasTexture => {
+    let tex = threeTexCache.get(canvas);
+    if (!tex) {
+      tex = new THREE.CanvasTexture(canvas);
+      if (template) {
+        tex.wrapS = template.wrapS;
+        tex.wrapT = template.wrapT;
+        tex.repeat.copy(template.repeat);
+        tex.offset.copy(template.offset);
+      }
+      tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      tex.needsUpdate = true;
+      threeTexCache.set(canvas, tex);
+    }
+    return tex;
+  };
+
+  const getThreeTextureForExport = (
+    tex: THREE.Texture | null | undefined,
+    isColor: boolean,
+    fallbackCategory: keyof ExportTextureQualitySettings = "foliage"
+  ): THREE.Texture | null => {
+    if (!tex) return null;
+    const canvas = getCanvasForTexture(tex, fallbackCategory);
+    if (!canvas) return tex;
+    return wrapCanvas(canvas, tex, isColor);
+  };
+
+  const getThreeTerrainTextureForExport = async (
+    mesh: THREE.Mesh,
+    fallbackTex: THREE.Texture | null | undefined
+  ): Promise<THREE.Texture | null> => {
+    const canvas = await getTerrainCanvas(mesh);
+    if (!canvas) return fallbackTex ?? null;
+    return wrapCanvas(canvas, fallbackTex, true);
+  };
+
+  const getMaxSizeForTexture = (
+    tex: THREE.Texture | null | undefined,
+    fallbackCategory: keyof ExportTextureQualitySettings = "foliage"
+  ): ExportTextureResolution => {
+    if (!tex) return quality[fallbackCategory];
+    const info = infoMap.get(tex);
+    return info ? quality[info.category] : quality[fallbackCategory];
+  };
+
+  const dispose = () => {
+    threeTexCache.forEach((t) => t.dispose());
+    threeTexCache.clear();
+    surfaceCache.clear();
+    terrainCanvasCache.clear();
+  };
+
+  return {
+    quality,
+    getTerrainCanvas,
+    getCanvasForTexture,
+    getThreeTextureForExport,
+    getThreeTerrainTextureForExport,
+    getMaxSizeForTexture,
+    dispose,
+  };
 }
 
 async function canvasToUint8Array(
@@ -43,12 +312,17 @@ async function canvasToUint8Array(
 
 function cloneExportMaterial(
   src: THREE.Material,
-  forceVertexColors = false
+  forceVertexColors = false,
+  mapOverride?: THREE.Texture | null,
+  emissiveMapOverride?: THREE.Texture | null
 ): THREE.MeshStandardMaterial {
   const std = src as THREE.MeshStandardMaterial;
   const mat = new THREE.MeshStandardMaterial({
-    map: std.map ?? null,
-    emissiveMap: std.emissiveMap ?? null,
+    map: mapOverride !== undefined ? mapOverride : std.map ?? null,
+    emissiveMap:
+      emissiveMapOverride !== undefined
+        ? emissiveMapOverride
+        : std.emissiveMap ?? null,
     color: std.color ? std.color.clone() : new THREE.Color(0xffffff),
     emissive: std.emissive ? std.emissive.clone() : new THREE.Color(0x000000),
     emissiveIntensity: std.emissiveIntensity ?? 1,
@@ -93,6 +367,8 @@ function bakeInstanceColorIntoGeometry(
 function expandInstancedMeshToGroup(
   instMesh: THREE.InstancedMesh | null,
   targetGroup: THREE.Group,
+  resolver: HighResExportResolver,
+  category: keyof ExportTextureQualitySettings,
   maxInstances = 220
 ): void {
   if (!instMesh || instMesh.count === 0) return;
@@ -100,9 +376,12 @@ function expandInstancedMeshToGroup(
   const instColor = new THREE.Color();
   const hasInstColor = Boolean(instMesh.instanceColor);
   const count = Math.min(instMesh.count, maxInstances);
+  const srcMat = instMesh.material as THREE.MeshStandardMaterial;
   const sharedMat = cloneExportMaterial(
-    instMesh.material as THREE.Material,
-    hasInstColor
+    srcMat,
+    hasInstColor,
+    resolver.getThreeTextureForExport(srcMat.map, true, category),
+    resolver.getThreeTextureForExport(srcMat.emissiveMap, true, category)
   );
 
   for (let i = 0; i < count; i++) {
@@ -119,64 +398,167 @@ function expandInstancedMeshToGroup(
   }
 }
 
-function buildExportableSceneGroup(payload: ExportScenePayload): THREE.Group {
+export async function buildExportableSceneGroup(
+  payload: ExportScenePayload,
+  resolver: HighResExportResolver
+): Promise<THREE.Group> {
   const root = new THREE.Group();
   root.name = `TerraGen_Seed_${payload.seed}`;
 
-  payload.biomeGroups.forEach((bg) => {
+  const separate = Boolean(payload.separateSurfaceZones);
+  const surfaceGroups = new Map<SurfaceZoneCategory, THREE.Group>();
+  const surfaceCounters: Record<SurfaceZoneCategory, number> = {
+    Mud: 0,
+    Water: 0,
+    Ice: 0,
+    Magma: 0,
+  };
+
+  const resolveCategory = (
+    mesh: THREE.Mesh,
+    fallback: SurfaceZoneCategory
+  ): SurfaceZoneCategory => {
+    const tagged = mesh.userData?.surfaceZoneCategory;
+    if (
+      tagged === "Mud" ||
+      tagged === "Water" ||
+      tagged === "Ice" ||
+      tagged === "Magma"
+    ) {
+      return tagged;
+    }
+    const lower = (mesh.name || "").toLowerCase();
+    if (lower.includes("ice")) return "Ice";
+    if (lower.includes("lava") || lower.includes("magma")) return "Magma";
+    if (
+      lower.includes("mud") ||
+      lower.includes("quicksand") ||
+      lower.includes("bog")
+    ) {
+      return "Mud";
+    }
+    return fallback;
+  };
+
+  const poolFallbackCategory = (
+    kind: BiomeExportGroup["poolKind"]
+  ): SurfaceZoneCategory => {
+    if (kind === "ice") return "Ice";
+    if (kind === "magma") return "Magma";
+    return "Mud";
+  };
+
+  const cloneSurfaceMesh = (
+    srcMesh: THREE.Mesh,
+    fallbackName: string,
+    fallbackCategory: SurfaceZoneCategory,
+    biomeGroup: THREE.Group
+  ): void => {
+    const geo = srcMesh.geometry.clone();
+    const srcMat = srcMesh.material as THREE.MeshStandardMaterial;
+    const mat = cloneExportMaterial(
+      srcMat,
+      false,
+      resolver.getThreeTextureForExport(srcMat.map, true, "water"),
+      resolver.getThreeTextureForExport(srcMat.emissiveMap, true, "water")
+    );
+    const out = new THREE.Mesh(geo, mat);
+    out.position.copy(srcMesh.position);
+    out.rotation.copy(srcMesh.rotation);
+    out.scale.copy(srcMesh.scale);
+
+    if (separate) {
+      const cat = resolveCategory(srcMesh, fallbackCategory);
+      surfaceCounters[cat] += 1;
+      out.name = `${cat}${surfaceCounters[cat]}`;
+      let grp = surfaceGroups.get(cat);
+      if (!grp) {
+        grp = new THREE.Group();
+        grp.name = cat;
+        surfaceGroups.set(cat, grp);
+      }
+      grp.add(out);
+    } else {
+      out.name = srcMesh.name || fallbackName;
+      biomeGroup.add(out);
+    }
+  };
+
+  for (const bg of payload.biomeGroups) {
     const biomeGroup = new THREE.Group();
     biomeGroup.name = `Biome_${bg.biomeName}`;
 
-    bg.terrainMeshes.forEach((tm) => {
+    for (const tm of bg.terrainMeshes) {
       const tGeo = tm.geometry.clone();
-      const tMat = cloneExportMaterial(tm.material as THREE.Material, false);
+      const srcMat = tm.material as THREE.MeshStandardMaterial;
+      const hiMap = await resolver.getThreeTerrainTextureForExport(
+        tm,
+        srcMat.map
+      );
+      const tMat = cloneExportMaterial(srcMat, false, hiMap, null);
       const tMesh = new THREE.Mesh(tGeo, tMat);
       tMesh.name = tm.name || `${bg.biomeName}_Terrain`;
       biomeGroup.add(tMesh);
-    });
+    }
 
-    if (bg.poolMesh) {
-      const pGeo = bg.poolMesh.geometry.clone();
-      const pMat = cloneExportMaterial(
-        bg.poolMesh.material as THREE.Material,
-        false
+    const poolFallback = poolFallbackCategory(bg.poolKind);
+    if (bg.poolMeshes && bg.poolMeshes.length > 0) {
+      bg.poolMeshes.forEach((pm, idx) => {
+        cloneSurfaceMesh(
+          pm,
+          `${bg.biomeName}_Pool_${idx}`,
+          poolFallback,
+          biomeGroup
+        );
+      });
+    } else if (bg.poolMesh) {
+      cloneSurfaceMesh(
+        bg.poolMesh,
+        `${bg.biomeName}_Pools`,
+        poolFallback,
+        biomeGroup
       );
-      const pMesh = new THREE.Mesh(pGeo, pMat);
-      pMesh.name = bg.poolMesh.name || `${bg.biomeName}_Pools`;
-      biomeGroup.add(pMesh);
     }
 
     bg.riverMeshes.forEach((rm, idx) => {
-      const rGeo = rm.geometry.clone();
-      const rMat = cloneExportMaterial(rm.material as THREE.Material, false);
-      const rMesh = new THREE.Mesh(rGeo, rMat);
-      rMesh.name = rm.name || `${bg.biomeName}_River_${idx}`;
-      biomeGroup.add(rMesh);
+      cloneSurfaceMesh(rm, `${bg.biomeName}_River_${idx}`, "Water", biomeGroup);
     });
 
     bg.drawnWaterMeshes.forEach((wm, idx) => {
-      const wGeo = wm.geometry.clone();
-      const wMat = cloneExportMaterial(wm.material as THREE.Material, false);
-      const wMesh = new THREE.Mesh(wGeo, wMat);
-      wMesh.name = wm.name || `${bg.biomeName}_DrawnWater_${idx}`;
-      biomeGroup.add(wMesh);
+      cloneSurfaceMesh(
+        wm,
+        `${bg.biomeName}_DrawnWater_${idx}`,
+        "Water",
+        biomeGroup
+      );
     });
 
-    expandInstancedMeshToGroup(bg.pineTrunk, biomeGroup, 200);
-    expandInstancedMeshToGroup(bg.pineFoliage, biomeGroup, 200);
-    expandInstancedMeshToGroup(bg.broadTrunk, biomeGroup, 200);
-    expandInstancedMeshToGroup(bg.broadCanopy, biomeGroup, 200);
-    expandInstancedMeshToGroup(bg.cacti, biomeGroup, 180);
+    expandInstancedMeshToGroup(bg.pineTrunk, biomeGroup, resolver, "foliage", 200);
+    expandInstancedMeshToGroup(bg.pineFoliage, biomeGroup, resolver, "foliage", 200);
+    expandInstancedMeshToGroup(bg.broadTrunk, biomeGroup, resolver, "foliage", 200);
+    expandInstancedMeshToGroup(bg.broadCanopy, biomeGroup, resolver, "foliage", 200);
+    expandInstancedMeshToGroup(bg.cacti, biomeGroup, resolver, "foliage", 180);
     bg.stoneMeshes.forEach((sm) => {
-      expandInstancedMeshToGroup(sm, biomeGroup, 180);
+      expandInstancedMeshToGroup(sm, biomeGroup, resolver, "rocks", 180);
     });
-    expandInstancedMeshToGroup(bg.lilypads, biomeGroup, 240);
-    expandInstancedMeshToGroup(bg.lotusBlossoms, biomeGroup, 160);
+    expandInstancedMeshToGroup(bg.lilypads, biomeGroup, resolver, "foliage", 480);
+    expandInstancedMeshToGroup(bg.lotusBlossoms, biomeGroup, resolver, "foliage", 280);
 
     if (biomeGroup.children.length > 0) {
       root.add(biomeGroup);
     }
-  });
+  }
+
+  if (separate) {
+    (["Mud", "Water", "Ice", "Magma"] as SurfaceZoneCategory[]).forEach(
+      (cat) => {
+        const grp = surfaceGroups.get(cat);
+        if (grp && grp.children.length > 0) {
+          root.add(grp);
+        }
+      }
+    );
+  }
 
   return root;
 }
@@ -198,16 +580,18 @@ function disposeExportGroup(group: THREE.Group): void {
   mats.forEach((m) => m.dispose());
 }
 
-export function exportSceneGLB(
+export async function exportSceneGLB(
   payload: ExportScenePayload
 ): Promise<{ filename: string; cancelled: boolean }> {
+  const resolver = buildHighResExportResolver(payload);
+  const expGroup = await buildExportableSceneGroup(payload, resolver);
   return new Promise((resolve, reject) => {
-    const expGroup = buildExportableSceneGroup(payload);
     const exporter = new GLTFExporter();
     exporter.parse(
       expGroup,
       async (result) => {
         disposeExportGroup(expGroup);
+        resolver.dispose();
         try {
           const blob = new Blob([result as ArrayBuffer], {
             type: "model/gltf-binary",
@@ -221,6 +605,7 @@ export function exportSceneGLB(
       },
       (err) => {
         disposeExportGroup(expGroup);
+        resolver.dispose();
         reject(err);
       },
       { binary: true }
@@ -250,7 +635,8 @@ interface FbxNode {
 export async function exportSceneFBX(
   payload: ExportScenePayload
 ): Promise<{ filename: string; meshCount: number; cancelled: boolean }> {
-  const expGroup = buildExportableSceneGroup(payload);
+  const resolver = buildHighResExportResolver(payload);
+  const expGroup = await buildExportableSceneGroup(payload, resolver);
   const enc = new TextEncoder();
 
   const propC = (v: number): FbxProp => ({ t: "C", v: v ? 1 : 0 });
@@ -1005,6 +1391,7 @@ export async function exportSceneFBX(
   );
 
   disposeExportGroup(expGroup);
+  resolver.dispose();
   const filename = `terragen_${payload.seed}.fbx`;
   const res = await saveBlobFile(
     new Blob([buf], { type: "application/octet-stream" }),
@@ -1036,96 +1423,9 @@ function crc32(bytes: Uint8Array): number {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-export async function exportSceneTexturesZip(
-  payload: ExportScenePayload
-): Promise<{ filename: string; count: number; cancelled: boolean }> {
-  const entries: Array<{ name: string; data: Uint8Array }> = [];
-  const seenNames = new Set<string>();
-
-  const addTex = async (
-    name: string,
-    texOrCanvas: THREE.Texture | HTMLCanvasElement | null | undefined
-  ) => {
-    if (!texOrCanvas || seenNames.has(name)) return;
-    const c =
-      texOrCanvas instanceof THREE.Texture
-        ? (texOrCanvas.image as HTMLCanvasElement)
-        : texOrCanvas;
-    if (!c || typeof c.toBlob !== "function") return;
-    seenNames.add(name);
-    entries.push({ name, data: await canvasToUint8Array(c) });
-  };
-
-  // Export textures organized cleanly into per-biome folders
-  for (const bg of payload.biomeGroups) {
-    const dir = bg.biomeName.toLowerCase();
-
-    for (const tm of bg.terrainMeshes) {
-      const mat = tm.material as THREE.MeshStandardMaterial;
-      await addTex(`${dir}/${(tm.name || "zone").toLowerCase()}_albedo.png`, mat?.map);
-    }
-
-    if (bg.poolMesh) {
-      const pMat = bg.poolMesh.material as THREE.MeshStandardMaterial;
-      await addTex(`${dir}/${bg.poolKind}_pool_albedo.png`, pMat?.map);
-      if (pMat?.emissiveMap) {
-        await addTex(`${dir}/${bg.poolKind}_pool_emissive.png`, pMat.emissiveMap);
-      }
-    }
-
-    if (bg.riverMeshes.length > 0) {
-      const rMat = bg.riverMeshes[0].material as THREE.MeshStandardMaterial;
-      await addTex(`${dir}/river_water_albedo.png`, rMat?.map);
-    }
-
-    for (const wm of bg.drawnWaterMeshes) {
-      const wMat = wm.material as THREE.MeshStandardMaterial;
-      await addTex(`${dir}/${(wm.name || "drawn_surface").toLowerCase()}.png`, wMat?.map);
-    }
-
-    if (bg.pineTrunk || bg.broadTrunk) {
-      await addTex(`${dir}/bark.png`, payload.customOverrides.bark ?? payload.textures.bark);
-    }
-    if (bg.pineFoliage) {
-      const pineTex = bg.snowFoliage
-        ? payload.customOverrides.pine ?? payload.textures.snowPine
-        : payload.customOverrides.pine ?? payload.textures.pine;
-      await addTex(
-        `${dir}/${bg.snowFoliage ? "snow_pine_needles" : "pine_needles"}.png`,
-        pineTex
-      );
-    }
-    if (bg.broadCanopy) {
-      const broadTex = bg.snowFoliage
-        ? payload.customOverrides.broadleaf ?? payload.textures.snowBroadleaf
-        : payload.customOverrides.broadleaf ?? payload.textures.broadleaf;
-      await addTex(
-        `${dir}/${bg.snowFoliage ? "snow_broadleaf" : "broadleaf_canopy"}.png`,
-        broadTex
-      );
-    }
-    if (bg.cacti) {
-      await addTex(`${dir}/cactus.png`, payload.textures.cactus);
-    }
-    for (const sm of bg.stoneMeshes) {
-      const sMat = sm.material as THREE.MeshStandardMaterial;
-      await addTex(`${dir}/${(sm.name || "stone").toLowerCase()}.png`, sMat?.map);
-    }
-    if (bg.lilypads) {
-      await addTex(`${dir}/lilypad.png`, payload.textures.lilypad);
-    }
-    if (bg.lotusBlossoms) {
-      await addTex(`${dir}/lotus_blossom.png`, payload.textures.lotus);
-    }
-  }
-
-  if (payload.customOverrides.terrain) {
-    await addTex("shared/custom_ground_tile.png", payload.customOverrides.terrain);
-  }
-  if (payload.customOverrides.path) {
-    await addTex("shared/custom_path_tile.png", payload.customOverrides.path);
-  }
-
+function buildZipBlob(
+  entries: Array<{ name: string; data: Uint8Array }>
+): Blob {
   const localParts: Uint8Array[] = [];
   const centralParts: Uint8Array[] = [];
   let offset = 0;
@@ -1171,16 +1471,636 @@ export async function exportSceneTexturesZip(
   eocd.setUint32(16, offset, true);
 
   const blobParts: BlobPart[] = [
-    ...localParts.map((u) => u.buffer as ArrayBuffer),
-    ...centralParts.map((u) => u.buffer as ArrayBuffer),
+    ...localParts.map((u) => u.slice().buffer as ArrayBuffer),
+    ...centralParts.map((u) => u.slice().buffer as ArrayBuffer),
     eocd.buffer,
   ];
-  const zipBlob = new Blob(blobParts, { type: "application/zip" });
-  const filename = `terragen_textures_${payload.seed}.zip`;
-  const res = await saveBlobFile(zipBlob, filename);
-  return {
-    filename: res.filename,
-    count: entries.length,
-    cancelled: res.cancelled,
+  return new Blob(blobParts, { type: "application/zip" });
+}
+
+function deterministicUnityGuid(seedKey: string): string {
+  // Generate a stable 32-hex-char Unity asset GUID from the asset path
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  let h3 = 0x85ebca6b;
+  let h4 = 0xc2b2ae35;
+  for (let i = 0; i < seedKey.length; i++) {
+    const ch = seedKey.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (ch + i * 17), 0x27d4eb2d) >>> 0;
+    h3 = Math.imul(h3 ^ (ch * 31 + i), 0x165667b1) >>> 0;
+    h4 = Math.imul(h4 ^ (ch + i * 53), 0x9e3779b1) >>> 0;
+  }
+  const hex = (n: number) => n.toString(16).padStart(8, "0");
+  return `${hex(h1)}${hex(h2)}${hex(h3)}${hex(h4)}`;
+}
+
+function buildUnityTextureMeta(
+  guid: string,
+  maxSize: number,
+  isSRGB: boolean,
+  isNormalFromHeight: boolean,
+  alphaIsTransparency: boolean
+): string {
+  return `fileFormatVersion: 2
+guid: ${guid}
+TextureImporter:
+  internalIDToNameTable: []
+  externalObjects: {}
+  serializedVersion: 12
+  mipmaps:
+    mipMapMode: 0
+    enableMipMap: 1
+    sRGBTexture: ${isSRGB ? 1 : 0}
+    linearTexture: ${isSRGB ? 0 : 1}
+    fadeOut: 0
+    borderMipMap: 0
+    mipMapsPreserveCoverage: ${alphaIsTransparency ? 1 : 0}
+    alphaTestReferenceValue: 0.5
+    mipMapFadeDistanceStart: 1
+    mipMapFadeDistanceEnd: 3
+  bumpmap:
+    convertToNormalMap: ${isNormalFromHeight ? 1 : 0}
+    externalNormalMap: 0
+    heightScale: 0.25
+    normalMapFilter: 0
+    flipGreenChannel: 0
+  textureType: ${isNormalFromHeight ? 1 : 0}
+  textureShape: 1
+  maxTextureSize: ${maxSize}
+  textureCompression: 1
+  compressionQuality: 50
+  alphaSource: ${alphaIsTransparency ? 1 : 0}
+  alphaIsTransparency: ${alphaIsTransparency ? 1 : 0}
+  readable: 0
+  crunchedCompression: 0
+  mipmapLimitGroupName: 
+  userData: 
+  assetBundleName: 
+  assetBundleVariant: 
+`;
+}
+
+function buildUnityMatMeta(guid: string): string {
+  return `fileFormatVersion: 2
+guid: ${guid}
+NativeFormatImporter:
+  externalObjects: {}
+  mainObjectFileID: 2100000
+  userData: 
+  assetBundleName: 
+  assetBundleVariant: 
+`;
+}
+
+function buildUnityMatYaml(
+  matName: string,
+  stdMat: THREE.MeshStandardMaterial,
+  assignedTex: {
+    mainTexGuid?: string;
+    bumpMapGuid?: string;
+    emissionMapGuid?: string;
+  }
+): string {
+  const c = stdMat.color ?? new THREE.Color(0xffffff);
+  const e = stdMat.emissive ?? new THREE.Color(0x000000);
+  const eInt = stdMat.emissiveIntensity ?? 1;
+  const smoothness = Math.max(0, Math.min(1, 1 - (stdMat.roughness ?? 0.85)));
+  const metallic = Math.max(0, Math.min(1, stdMat.metalness ?? 0.0));
+  const cutoff = stdMat.alphaTest ?? 0;
+  const alpha = stdMat.transparent ? Math.max(0, Math.min(1, stdMat.opacity ?? 1)) : 1;
+  const isCutout = cutoff > 0;
+  const isTransparent = !isCutout && Boolean(stdMat.transparent && alpha < 0.999);
+  const mode = isCutout ? 1 : isTransparent ? 3 : 0;
+  const renderQueue = isCutout ? 2450 : isTransparent ? 3000 : -1;
+  const keywords: string[] = [];
+  if (assignedTex.bumpMapGuid) keywords.push("_NORMALMAP");
+  if (assignedTex.emissionMapGuid) keywords.push("_EMISSION");
+  if (isCutout) keywords.push("_ALPHATEST_ON");
+  if (isTransparent) keywords.push("_ALPHAPREMULTIPLY_ON");
+
+  // Emit ONLY texture slots that are actually assigned to this material.
+  const texEnvs: string[] = [];
+  if (assignedTex.mainTexGuid) {
+    const sx = stdMat.map?.repeat?.x ?? 1;
+    const sy = stdMat.map?.repeat?.y ?? 1;
+    const ox = stdMat.map?.offset?.x ?? 0;
+    const oy = stdMat.map?.offset?.y ?? 0;
+    texEnvs.push(`    - _MainTex:
+        m_Texture: {fileID: 2800000, guid: ${assignedTex.mainTexGuid}, type: 3}
+        m_Scale: {x: ${sx}, y: ${sy}}
+        m_Offset: {x: ${ox}, y: ${oy}}`);
+  }
+  if (assignedTex.bumpMapGuid) {
+    const sx = stdMat.bumpMap?.repeat?.x ?? stdMat.map?.repeat?.x ?? 1;
+    const sy = stdMat.bumpMap?.repeat?.y ?? stdMat.map?.repeat?.y ?? 1;
+    const ox = stdMat.bumpMap?.offset?.x ?? stdMat.map?.offset?.x ?? 0;
+    const oy = stdMat.bumpMap?.offset?.y ?? stdMat.map?.offset?.y ?? 0;
+    texEnvs.push(`    - _BumpMap:
+        m_Texture: {fileID: 2800000, guid: ${assignedTex.bumpMapGuid}, type: 3}
+        m_Scale: {x: ${sx}, y: ${sy}}
+        m_Offset: {x: ${ox}, y: ${oy}}`);
+  }
+  if (assignedTex.emissionMapGuid) {
+    const sx = stdMat.emissiveMap?.repeat?.x ?? 1;
+    const sy = stdMat.emissiveMap?.repeat?.y ?? 1;
+    const ox = stdMat.emissiveMap?.offset?.x ?? 0;
+    const oy = stdMat.emissiveMap?.offset?.y ?? 0;
+    texEnvs.push(`    - _EmissionMap:
+        m_Texture: {fileID: 2800000, guid: ${assignedTex.emissionMapGuid}, type: 3}
+        m_Scale: {x: ${sx}, y: ${sy}}
+        m_Offset: {x: ${ox}, y: ${oy}}`);
+  }
+
+  const fmt = (n: number) => (Number.isFinite(n) ? Number(n.toFixed(4)) : 0);
+  const texEnvsBlock = texEnvs.length > 0 ? `\n${texEnvs.join("\n")}` : " []";
+  const kwBlock =
+    keywords.length > 0
+      ? `\n${keywords.map((k) => `  - ${k}`).join("\n")}`
+      : " []";
+
+  return `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!21 &2100000
+Material:
+  serializedVersion: 8
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Name: ${matName}
+  m_Shader: {fileID: 46, guid: 0000000000000000f000000000000000, type: 0}
+  m_Parent: {fileID: 0}
+  m_ModifiedSerializedProperties: 0
+  m_ValidKeywords:${kwBlock}
+  m_InvalidKeywords: []
+  m_LightmapFlags: ${assignedTex.emissionMapGuid ? 2 : 4}
+  m_EnableInstancingVariants: 0
+  m_DoubleSidedGI: ${isCutout ? 1 : 0}
+  m_CustomRenderQueue: ${renderQueue}
+  stringTagMap:
+    RenderType: ${isCutout ? "TransparentCutout" : isTransparent ? "Transparent" : "Opaque"}
+  disabledShaderPasses: []
+  m_LockedProperties: 
+  m_SavedProperties:
+    serializedVersion: 3
+    m_TexEnvs:${texEnvsBlock}
+    m_Ints: []
+    m_Floats:
+    - _BumpScale: ${fmt(stdMat.bumpScale ?? 1)}
+    - _Cutoff: ${fmt(cutoff > 0 ? cutoff : 0.5)}
+    - _DstBlend: ${isTransparent ? 10 : 0}
+    - _Glossiness: ${fmt(smoothness)}
+    - _Metallic: ${fmt(metallic)}
+    - _Mode: ${mode}
+    - _SrcBlend: ${isTransparent ? 5 : 1}
+    - _ZWrite: ${isTransparent ? 0 : 1}
+    m_Colors:
+    - _Color: {r: ${fmt(c.r)}, g: ${fmt(c.g)}, b: ${fmt(c.b)}, a: ${fmt(alpha)}}
+    - _EmissionColor: {r: ${fmt(e.r * eInt)}, g: ${fmt(e.g * eInt)}, b: ${fmt(e.b * eInt)}, a: 1}
+  m_BuildTextureStacks: []
+`;
+}
+
+export async function exportSceneTexturesZip(
+  payload: ExportScenePayload
+): Promise<{ filename: string; count: number; cancelled: boolean }> {
+  const resolver = buildHighResExportResolver(payload);
+  const entries: Array<{ name: string; data: Uint8Array }> = [];
+  const seenNames = new Set<string>();
+
+  const addCanvas = async (name: string, canvas: HTMLCanvasElement | null) => {
+    if (!canvas || seenNames.has(name)) return;
+    if (typeof canvas.toBlob !== "function") return;
+    seenNames.add(name);
+    const data = await canvasToUint8Array(canvas);
+    if (data.length > 0) entries.push({ name, data });
   };
+
+  try {
+    // Export textures organized cleanly into per-biome folders at selected quality
+    for (const bg of payload.biomeGroups) {
+      const dir = bg.biomeName.toLowerCase().replace(/[^\w.-]+/g, "_");
+
+      for (const tm of bg.terrainMeshes) {
+        const canvas = await resolver.getTerrainCanvas(tm);
+        await addCanvas(
+          `${dir}/${(tm.name || "zone").toLowerCase().replace(/[^\w.-]+/g, "_")}_albedo.png`,
+          canvas
+        );
+      }
+
+      const repPoolMesh = bg.poolMesh ?? bg.poolMeshes?.[0] ?? null;
+      if (repPoolMesh) {
+        const pMat = repPoolMesh.material as THREE.MeshStandardMaterial;
+        await addCanvas(
+          `${dir}/${bg.poolKind}_pool_albedo.png`,
+          resolver.getCanvasForTexture(pMat?.map, "water")
+        );
+        if (pMat?.emissiveMap) {
+          await addCanvas(
+            `${dir}/${bg.poolKind}_pool_emissive.png`,
+            resolver.getCanvasForTexture(pMat.emissiveMap, "water")
+          );
+        }
+        if (pMat?.bumpMap) {
+          await addCanvas(
+            `${dir}/${bg.poolKind}_pool_bump.png`,
+            resolver.getCanvasForTexture(pMat.bumpMap, "water")
+          );
+        }
+      }
+
+      if (bg.riverMeshes.length > 0) {
+        const rMat = bg.riverMeshes[0].material as THREE.MeshStandardMaterial;
+        await addCanvas(
+          `${dir}/river_water_albedo.png`,
+          resolver.getCanvasForTexture(rMat?.map, "water")
+        );
+        if (rMat?.bumpMap) {
+          await addCanvas(
+            `${dir}/river_water_bump.png`,
+            resolver.getCanvasForTexture(rMat.bumpMap, "water")
+          );
+        }
+      }
+
+      for (const wm of bg.drawnWaterMeshes) {
+        const wMat = wm.material as THREE.MeshStandardMaterial;
+        const wBase = (wm.name || "drawn_surface")
+          .toLowerCase()
+          .replace(/[^\w.-]+/g, "_");
+        await addCanvas(
+          `${dir}/${wBase}.png`,
+          resolver.getCanvasForTexture(wMat?.map, "water")
+        );
+        if (wMat?.bumpMap) {
+          await addCanvas(
+            `${dir}/${wBase}_bump.png`,
+            resolver.getCanvasForTexture(wMat.bumpMap, "water")
+          );
+        }
+      }
+
+      if (bg.pineTrunk || bg.broadTrunk) {
+        const barkSrc = payload.customOverrides.bark ?? payload.textures.bark;
+        await addCanvas(
+          `${dir}/bark.png`,
+          resolver.getCanvasForTexture(barkSrc, "foliage")
+        );
+        await addCanvas(
+          `${dir}/bark_bump.png`,
+          resolver.getCanvasForTexture(payload.textures.barkBump, "foliage")
+        );
+      }
+      if (bg.pineFoliage) {
+        const pineTex = bg.snowFoliage
+          ? payload.customOverrides.pine ?? payload.textures.snowPine
+          : payload.customOverrides.pine ?? payload.textures.pine;
+        await addCanvas(
+          `${dir}/${bg.snowFoliage ? "snow_pine_needles" : "pine_needles"}.png`,
+          resolver.getCanvasForTexture(pineTex, "foliage")
+        );
+      }
+      if (bg.broadCanopy) {
+        const broadTex = bg.snowFoliage
+          ? payload.customOverrides.broadleaf ?? payload.textures.snowBroadleaf
+          : payload.customOverrides.broadleaf ?? payload.textures.broadleaf;
+        await addCanvas(
+          `${dir}/${bg.snowFoliage ? "snow_broadleaf" : "broadleaf_canopy"}.png`,
+          resolver.getCanvasForTexture(broadTex, "foliage")
+        );
+      }
+      if (bg.cacti) {
+        await addCanvas(
+          `${dir}/cactus.png`,
+          resolver.getCanvasForTexture(payload.textures.cactus, "foliage")
+        );
+        await addCanvas(
+          `${dir}/cactus_bump.png`,
+          resolver.getCanvasForTexture(payload.textures.cactusBump, "foliage")
+        );
+      }
+      for (const sm of bg.stoneMeshes) {
+        const sMat = sm.material as THREE.MeshStandardMaterial;
+        const sBase = (sm.name || "stone")
+          .toLowerCase()
+          .replace(/[^\w.-]+/g, "_");
+        await addCanvas(
+          `${dir}/${sBase}.png`,
+          resolver.getCanvasForTexture(sMat?.map, "rocks")
+        );
+        if (sMat?.bumpMap) {
+          await addCanvas(
+            `${dir}/${sBase}_bump.png`,
+            resolver.getCanvasForTexture(sMat.bumpMap, "rocks")
+          );
+        }
+      }
+      if (bg.lilypads) {
+        await addCanvas(
+          `${dir}/lilypad.png`,
+          resolver.getCanvasForTexture(payload.textures.lilypad, "foliage")
+        );
+      }
+      if (bg.lotusBlossoms) {
+        await addCanvas(
+          `${dir}/lotus_blossom.png`,
+          resolver.getCanvasForTexture(payload.textures.lotus, "foliage")
+        );
+      }
+    }
+
+    if (payload.customOverrides.terrain) {
+      await addCanvas(
+        "shared/custom_ground_tile.png",
+        scaleCanvasHighQuality(
+          payload.customOverrides.terrain,
+          resolver.quality.terrain
+        )
+      );
+    }
+    if (payload.customOverrides.path) {
+      await addCanvas(
+        "shared/custom_path_tile.png",
+        scaleCanvasHighQuality(
+          payload.customOverrides.path,
+          resolver.quality.terrain
+        )
+      );
+    }
+
+    const zipBlob = buildZipBlob(entries);
+    const filename = `terragen_textures_${payload.seed}.zip`;
+    const res = await saveBlobFile(zipBlob, filename);
+    return {
+      filename: res.filename,
+      count: entries.length,
+      cancelled: res.cancelled,
+    };
+  } finally {
+    resolver.dispose();
+  }
+}
+
+/**
+ * Exports Unity .mat YAML material assets together with ONLY their assigned
+ * high-resolution PNG textures and matching .meta GUID files so materials
+ * import into Unity with every texture already hooked up.
+ */
+export async function exportSceneMaterialsMat(
+  payload: ExportScenePayload
+): Promise<{
+  filename: string;
+  materialCount: number;
+  textureCount: number;
+  cancelled: boolean;
+}> {
+  const resolver = buildHighResExportResolver(payload);
+  const enc = new TextEncoder();
+  const entries: Array<{ name: string; data: Uint8Array }> = [];
+  const writtenTexPaths = new Set<string>();
+  const writtenMatPaths = new Set<string>();
+  let textureCount = 0;
+  let materialCount = 0;
+
+  const sanitize = (s: string) =>
+    s
+      .replace(/[^\w.-]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 80) || "item";
+
+  const ensureTextureEntry = async (
+    relTexName: string,
+    canvas: HTMLCanvasElement | null,
+    maxSize: number,
+    isSRGB: boolean,
+    isNormalFromHeight: boolean,
+    alphaIsTransparency: boolean
+  ): Promise<string | undefined> => {
+    if (!canvas || typeof canvas.toBlob !== "function") return undefined;
+    const pngPath = `Textures/${relTexName}.png`;
+    const guid = deterministicUnityGuid(`${payload.seed}:${pngPath}`);
+    if (!writtenTexPaths.has(pngPath)) {
+      const pngBytes = await canvasToUint8Array(canvas);
+      if (pngBytes.length === 0) return undefined;
+      writtenTexPaths.add(pngPath);
+      textureCount++;
+      entries.push({ name: pngPath, data: pngBytes });
+      entries.push({
+        name: `${pngPath}.meta`,
+        data: enc.encode(
+          buildUnityTextureMeta(
+            guid,
+            maxSize,
+            isSRGB,
+            isNormalFromHeight,
+            alphaIsTransparency
+          )
+        ),
+      });
+    }
+    return guid;
+  };
+
+  const emitMaterial = async (
+    matBaseName: string,
+    stdMat: THREE.MeshStandardMaterial | null | undefined,
+    category: keyof ExportTextureQualitySettings,
+    terrainMesh?: THREE.Mesh,
+    alphaCutout?: boolean
+  ) => {
+    if (!stdMat) return;
+    const cleanName = sanitize(matBaseName);
+    const matPath = `Materials/${cleanName}.mat`;
+    if (writtenMatPaths.has(matPath)) return;
+
+    const assigned: {
+      mainTexGuid?: string;
+      bumpMapGuid?: string;
+      emissionMapGuid?: string;
+    } = {};
+
+    if (terrainMesh) {
+      if (stdMat.map) {
+        const hiTerrain = await resolver.getTerrainCanvas(terrainMesh);
+        assigned.mainTexGuid = await ensureTextureEntry(
+          `${cleanName}_albedo`,
+          hiTerrain,
+          resolver.quality.terrain,
+          true,
+          false,
+          false
+        );
+      }
+    } else {
+      if (stdMat.map) {
+        const c = resolver.getCanvasForTexture(stdMat.map, category);
+        assigned.mainTexGuid = await ensureTextureEntry(
+          `${cleanName}_albedo`,
+          c,
+          resolver.getMaxSizeForTexture(stdMat.map, category),
+          true,
+          false,
+          Boolean(alphaCutout || stdMat.alphaTest > 0)
+        );
+      }
+      if (stdMat.bumpMap) {
+        const c = resolver.getCanvasForTexture(stdMat.bumpMap, category);
+        assigned.bumpMapGuid = await ensureTextureEntry(
+          `${cleanName}_normal`,
+          c,
+          resolver.getMaxSizeForTexture(stdMat.bumpMap, category),
+          false,
+          true,
+          false
+        );
+      }
+      if (stdMat.emissiveMap) {
+        const c = resolver.getCanvasForTexture(stdMat.emissiveMap, category);
+        assigned.emissionMapGuid = await ensureTextureEntry(
+          `${cleanName}_emissive`,
+          c,
+          resolver.getMaxSizeForTexture(stdMat.emissiveMap, category),
+          true,
+          false,
+          false
+        );
+      }
+    }
+
+    writtenMatPaths.add(matPath);
+    materialCount++;
+    const matGuid = deterministicUnityGuid(`${payload.seed}:${matPath}`);
+    entries.push({
+      name: matPath,
+      data: enc.encode(buildUnityMatYaml(cleanName, stdMat, assigned)),
+    });
+    entries.push({
+      name: `${matPath}.meta`,
+      data: enc.encode(buildUnityMatMeta(matGuid)),
+    });
+  };
+
+  try {
+    for (const bg of payload.biomeGroups) {
+      const bKey = sanitize(bg.biomeName);
+
+      for (const tm of bg.terrainMeshes) {
+        await emitMaterial(
+          `${tm.name || `${bKey}_Terrain`}`,
+          tm.material as THREE.MeshStandardMaterial,
+          "terrain",
+          tm
+        );
+      }
+
+      const repPoolMesh = bg.poolMesh ?? bg.poolMeshes?.[0] ?? null;
+      if (repPoolMesh) {
+        await emitMaterial(
+          `${bKey}_${bg.poolKind}_Pool`,
+          repPoolMesh.material as THREE.MeshStandardMaterial,
+          "water"
+        );
+      }
+
+      if (bg.riverMeshes.length > 0) {
+        await emitMaterial(
+          `${bKey}_River`,
+          bg.riverMeshes[0].material as THREE.MeshStandardMaterial,
+          "water"
+        );
+      }
+
+      for (const wm of bg.drawnWaterMeshes) {
+        await emitMaterial(
+          `${bKey}_${wm.name || "DrawnWater"}`,
+          wm.material as THREE.MeshStandardMaterial,
+          "water"
+        );
+      }
+
+      if (bg.pineTrunk && bg.pineTrunk.count > 0) {
+        await emitMaterial(
+          `${bKey}_Bark`,
+          bg.pineTrunk.material as THREE.MeshStandardMaterial,
+          "foliage"
+        );
+      } else if (bg.broadTrunk && bg.broadTrunk.count > 0) {
+        await emitMaterial(
+          `${bKey}_Bark`,
+          bg.broadTrunk.material as THREE.MeshStandardMaterial,
+          "foliage"
+        );
+      }
+
+      if (bg.pineFoliage && bg.pineFoliage.count > 0) {
+        await emitMaterial(
+          `${bKey}_${bg.snowFoliage ? "SnowPine" : "PineFoliage"}`,
+          bg.pineFoliage.material as THREE.MeshStandardMaterial,
+          "foliage",
+          undefined,
+          true
+        );
+      }
+
+      if (bg.broadCanopy && bg.broadCanopy.count > 0) {
+        await emitMaterial(
+          `${bKey}_${bg.snowFoliage ? "SnowBroadleaf" : "BroadleafCanopy"}`,
+          bg.broadCanopy.material as THREE.MeshStandardMaterial,
+          "foliage",
+          undefined,
+          true
+        );
+      }
+
+      if (bg.cacti && bg.cacti.count > 0) {
+        await emitMaterial(
+          `${bKey}_Cactus`,
+          bg.cacti.material as THREE.MeshStandardMaterial,
+          "foliage"
+        );
+      }
+
+      for (const sm of bg.stoneMeshes) {
+        if (sm.count > 0) {
+          await emitMaterial(
+            `${bKey}_${sm.name || "Stone"}`,
+            sm.material as THREE.MeshStandardMaterial,
+            "rocks"
+          );
+        }
+      }
+
+      if (bg.lilypads && bg.lilypads.count > 0) {
+        await emitMaterial(
+          `${bKey}_Lilypad`,
+          bg.lilypads.material as THREE.MeshStandardMaterial,
+          "foliage",
+          undefined,
+          true
+        );
+      }
+
+      if (bg.lotusBlossoms && bg.lotusBlossoms.count > 0) {
+        await emitMaterial(
+          `${bKey}_Lotus`,
+          bg.lotusBlossoms.material as THREE.MeshStandardMaterial,
+          "foliage"
+        );
+      }
+    }
+
+    const zipBlob = buildZipBlob(entries);
+    const filename = `terragen_materials_${payload.seed}.zip`;
+    const res = await saveBlobFile(zipBlob, filename);
+    return {
+      filename: res.filename,
+      materialCount,
+      textureCount,
+      cancelled: res.cancelled,
+    };
+  } finally {
+    resolver.dispose();
+  }
 }

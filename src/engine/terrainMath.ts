@@ -2330,8 +2330,11 @@ export class TerrainEvaluator {
     return h;
   }
 
-  public getTerrainNormal(x: number, z: number): [number, number, number] {
-    const eps = 0.45;
+  public getTerrainNormal(
+    x: number,
+    z: number,
+    eps = 0.28
+  ): [number, number, number] {
     const hL = this.getTerrainHeight(x - eps, z);
     const hR = this.getTerrainHeight(x + eps, z);
     const hD = this.getTerrainHeight(x, z - eps);

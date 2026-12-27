@@ -15,6 +15,15 @@ export type LightingPresetId = "golden" | "misty" | "dusk";
 
 export type GraphicsQuality = "low" | "medium" | "high";
 
+export type ExportTextureResolution = 512 | 1024 | 2048 | 4096;
+
+export interface ExportTextureQualitySettings {
+  terrain: ExportTextureResolution;
+  water: ExportTextureResolution;
+  foliage: ExportTextureResolution;
+  rocks: ExportTextureResolution;
+}
+
 export type CameraPresetId = "overview" | "clearing" | "canopy" | "zone";
 
 export type PuddleMode = "auto" | "meadow" | "custom";
@@ -30,6 +39,8 @@ export type TerrainBrushMode =
   | "sculpt";
 
 export type SurfacePaintKind = "water" | "ice" | "mud";
+
+export type SurfaceZoneCategory = "Mud" | "Water" | "Ice" | "Magma";
 
 export type StoneTypeId =
   | "granite"
@@ -243,6 +254,7 @@ export interface WorldState {
   trunkThickness: number; // 0.5..1.8
   foliageDensity: number; // 0.4..1.5
   treeSpacing: number; // 0.6..1.8
+  lilypadDensity: number; // 0..2
   terrainRelief: number; // 0..2
   groundDetail: number; // 0..1
   pathCount: number; // 0..5
@@ -250,8 +262,10 @@ export interface WorldState {
   mudCoverage: number; // 0..1
   puddleDepth: number; // 0.05..12.0
   craterRadiusScale: number; // 0.45..12.0
+  terrainSubdiv: number; // 0.5..2.0
   mudSubdiv: number; // 1..32
   puddleMode: PuddleMode;
+  separateSurfaceZones: boolean;
   customPuddles: CustomPuddle[];
   groundTiling: number; // 2..32
   zones: Record<string, ZoneConfig>;

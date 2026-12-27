@@ -867,41 +867,64 @@ export function createTreeGeometrySet(state: WorldState): TreeGeometrySet {
   };
 }
 
+export function getZoneTerrainSegments(
+  zoneCount: number,
+  graphicsQuality: WorldState["graphicsQuality"],
+  terrainSubdiv = 1.0
+): number {
+  const qMult =
+    graphicsQuality === "low"
+      ? 0.58
+      : graphicsQuality === "medium"
+      ? 0.82
+      : 1.0;
+  const baseSegs =
+    zoneCount <= 1
+      ? 224
+      : zoneCount <= 4
+      ? 152
+      : zoneCount <= 16
+      ? 96
+      : zoneCount <= 36
+      ? 68
+      : 52;
+  const maxSegs =
+    zoneCount <= 1
+      ? 384
+      : zoneCount <= 4
+      ? 256
+      : zoneCount <= 16
+      ? 160
+      : zoneCount <= 36
+      ? 112
+      : 84;
+  const subdiv = Math.max(0.5, Math.min(2.0, terrainSubdiv || 1.0));
+  return Math.max(24, Math.min(maxSegs, Math.round(baseSegs * qMult * subdiv)));
+}
+
 export function buildZoneTerrainGeometry(
   evaluator: TerrainEvaluator,
   zone: ZoneConfig
 ): THREE.BufferGeometry {
-  const zoneCount = evaluator.activeZones.length;
-  const qMult =
-    evaluator.state.graphicsQuality === "low"
-      ? 0.58
-      : evaluator.state.graphicsQuality === "medium"
-      ? 0.8
-      : 1.0;
-  const baseSegs =
-    zoneCount <= 1
-      ? 112
-      : zoneCount <= 4
-      ? 76
-      : zoneCount <= 16
-      ? 52
-      : zoneCount <= 36
-      ? 40
-      : 32;
-  const segs = Math.max(22, Math.round(baseSegs * qMult));
+  const segs = getZoneTerrainSegments(
+    evaluator.activeZones.length,
+    evaluator.state.graphicsQuality,
+    evaluator.state.terrainSubdiv
+  );
   const geo = new THREE.PlaneGeometry(ZONE_SIZE, ZONE_SIZE, segs, segs);
   geo.rotateX(-Math.PI * 0.5);
 
   const zc = getZoneCenter(zone.gx, zone.gz);
   const pos = geo.attributes.position;
   const norm = geo.attributes.normal;
+  const normalEps = Math.max(0.14, (ZONE_SIZE / segs) * 0.65);
 
   for (let i = 0; i < pos.count; i++) {
     const wx = zc.x + pos.getX(i);
     const wz = zc.z + pos.getZ(i);
     const wy = evaluator.getTerrainHeight(wx, wz);
     pos.setXYZ(i, wx, wy, wz);
-    const [nx, ny, nz] = evaluator.getTerrainNormal(wx, wz);
+    const [nx, ny, nz] = evaluator.getTerrainNormal(wx, wz, normalEps);
     norm.setXYZ(i, nx, ny, nz);
   }
   geo.computeBoundingBox();

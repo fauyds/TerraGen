@@ -219,14 +219,18 @@ export function createSoftParticleTexture(): THREE.CanvasTexture {
 function createProceduralPineTexture(
   alphaCache: AlphaMaskCache,
   anisotropy: number,
-  snowWhite = false
+  snowWhite = false,
+  targetSize = 512
 ): THREE.CanvasTexture {
-  const size = 512;
+  const size = Math.max(128, Math.round(targetSize));
   const canvas = document.createElement("canvas");
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext("2d")!;
   ctx.clearRect(0, 0, size, size);
+  const scaleFactor = size / 512;
+  ctx.save();
+  ctx.scale(scaleFactor, scaleFactor);
   const rng = mulberry32(8821);
 
   function drawConiferShoot(
@@ -343,15 +347,16 @@ function createProceduralPineTexture(
   });
 
   drawConiferShoot(stemX0, stemY0, stemX1, stemY1, 7.5, 38, 0.56);
+  ctx.restore();
   applyAlphaColorBleed(
     canvas,
     snowWhite ? 236 : 112,
     snowWhite ? 244 : 162,
     snowWhite ? 250 : 116,
-    10
+    size >= 1024 ? 6 : 10
   );
 
-  if (!snowWhite) {
+  if (!snowWhite && targetSize === 512) {
     alphaCache.pine = ctx.getImageData(0, 0, size, size).data;
   }
   const tex = new THREE.CanvasTexture(canvas);
@@ -366,14 +371,18 @@ function createProceduralPineTexture(
 function createProceduralBroadleafTexture(
   alphaCache: AlphaMaskCache,
   anisotropy: number,
-  snowWhite = false
+  snowWhite = false,
+  targetSize = 512
 ): THREE.CanvasTexture {
-  const size = 512;
+  const size = Math.max(128, Math.round(targetSize));
   const canvas = document.createElement("canvas");
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext("2d")!;
   ctx.clearRect(0, 0, size, size);
+  const scaleFactor = size / 512;
+  ctx.save();
+  ctx.scale(scaleFactor, scaleFactor);
   const rng = mulberry32(6331);
 
   ctx.strokeStyle = snowWhite ? "#b4c0ca" : "#8a7866";
@@ -512,14 +521,15 @@ function createProceduralBroadleafTexture(
     );
   });
 
+  ctx.restore();
   applyAlphaColorBleed(
     canvas,
     snowWhite ? 240 : 178,
     snowWhite ? 247 : 190,
     snowWhite ? 252 : 170,
-    10
+    size >= 1024 ? 6 : 10
   );
-  if (!snowWhite) {
+  if (!snowWhite && targetSize === 512) {
     alphaCache.broadleaf = ctx.getImageData(0, 0, size, size).data;
   }
 
@@ -571,8 +581,7 @@ function tileableVoronoiEdge(
   return { edgeDist: d2 - d1, cellId: bestId };
 }
 
-function createCrackedIceTextures(anisotropy: number) {
-  const size = 512;
+function createCrackedIceTextures(anisotropy: number, size = 512) {
   const bumpArr = new Float32Array(size * size);
   const map = buildPixelTexture(
     size,
@@ -607,8 +616,7 @@ function createCrackedIceTextures(anisotropy: number) {
   return { map, bump: buildBumpFromHeightArray(size, bumpArr) };
 }
 
-function createQuicksandTextures(anisotropy: number) {
-  const size = 512;
+function createQuicksandTextures(anisotropy: number, size = 512) {
   const bumpArr = new Float32Array(size * size);
   const map = buildPixelTexture(
     size,
@@ -638,8 +646,7 @@ function createQuicksandTextures(anisotropy: number) {
   return { map, bump: buildBumpFromHeightArray(size, bumpArr) };
 }
 
-function createMurkyBogTextures(anisotropy: number) {
-  const size = 512;
+function createMurkyBogTextures(anisotropy: number, size = 512) {
   const bumpArr = new Float32Array(size * size);
   const map = buildPixelTexture(
     size,
@@ -673,8 +680,7 @@ function createMurkyBogTextures(anisotropy: number) {
   return { map, bump: buildBumpFromHeightArray(size, bumpArr) };
 }
 
-function createMagmaTextures(anisotropy: number) {
-  const size = 512;
+function createMagmaTextures(anisotropy: number, size = 512) {
   const bumpArr = new Float32Array(size * size);
   const emissiveCanvas = document.createElement("canvas");
   emissiveCanvas.width = size;
@@ -733,8 +739,7 @@ function createMagmaTextures(anisotropy: number) {
   return { map, emissive, bump: buildBumpFromHeightArray(size, bumpArr) };
 }
 
-function createCactusTextures(anisotropy: number) {
-  const size = 256;
+function createCactusTextures(anisotropy: number, size = 256) {
   const bumpArr = new Float32Array(size * size);
   const map = buildPixelTexture(
     size,
@@ -764,8 +769,7 @@ function createCactusTextures(anisotropy: number) {
   return { map, bump: buildBumpFromHeightArray(size, bumpArr) };
 }
 
-function createBasaltTextures(anisotropy: number) {
-  const size = 256;
+function createBasaltTextures(anisotropy: number, size = 256) {
   const bumpArr = new Float32Array(size * size);
   const map = buildPixelTexture(
     size,
@@ -784,8 +788,10 @@ function createBasaltTextures(anisotropy: number) {
   return { map, bump: buildBumpFromHeightArray(size, bumpArr) };
 }
 
-function createLilypadTexture(anisotropy: number): THREE.CanvasTexture {
-  const size = 256;
+function createLilypadTexture(
+  anisotropy: number,
+  size = 256
+): THREE.CanvasTexture {
   const canvas = document.createElement("canvas");
   canvas.width = size;
   canvas.height = size;
@@ -824,8 +830,10 @@ function createLilypadTexture(anisotropy: number): THREE.CanvasTexture {
   return tex;
 }
 
-function createLotusTexture(anisotropy: number): THREE.CanvasTexture {
-  const size = 128;
+function createLotusTexture(
+  anisotropy: number,
+  size = 128
+): THREE.CanvasTexture {
   const canvas = document.createElement("canvas");
   canvas.width = size;
   canvas.height = size;
@@ -1117,11 +1125,14 @@ export function createZoneTerrainTexture(
   zone: ZoneConfig,
   anisotropy: number,
   customTerrain: HTMLCanvasElement | null,
-  customPath: HTMLCanvasElement | null
+  customPath: HTMLCanvasElement | null,
+  forcedSize?: number
 ): THREE.CanvasTexture {
   const zoneCount = evaluator.activeZones.length;
   const size =
-    zoneCount <= 1
+    forcedSize !== undefined
+      ? Math.max(256, Math.min(4096, Math.round(forcedSize)))
+      : zoneCount <= 1
       ? 1024
       : zoneCount <= 4
       ? 640
@@ -1816,4 +1827,300 @@ export function imageFileToSeamlessTexture(
     };
     reader.readAsDataURL(file);
   });
+}
+
+export function scaleCanvasHighQuality(
+  source: HTMLCanvasElement,
+  targetSize: number
+): HTMLCanvasElement {
+  const size = Math.max(64, Math.round(targetSize));
+  if (source.width === size && source.height === size) return source;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d")!;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(source, 0, 0, size, size);
+  return canvas;
+}
+
+export type ProceduralExportSurfaceId =
+  | "bark"
+  | "pine"
+  | "broadleaf"
+  | "snowPine"
+  | "snowBroadleaf"
+  | "rock"
+  | "basalt"
+  | "sandstone"
+  | "slate"
+  | "crystal"
+  | "obsidian"
+  | "cactus"
+  | "lilypad"
+  | "lotus"
+  | "mud"
+  | "poolIce"
+  | "poolQuicksand"
+  | "poolBog"
+  | "poolMagma"
+  | "riverWater";
+
+export interface HighResExportTextureSet {
+  map: HTMLCanvasElement;
+  bump?: HTMLCanvasElement;
+  emissive?: HTMLCanvasElement;
+}
+
+export function renderHighResExportSurface(
+  id: ProceduralExportSurfaceId,
+  targetSize: number
+): HighResExportTextureSet {
+  const size = Math.max(256, Math.min(4096, Math.round(targetSize)));
+  const dummyAlpha: AlphaMaskCache = { pine: null, broadleaf: null };
+  const extractAndDispose = (tex: THREE.CanvasTexture): HTMLCanvasElement => {
+    const c = tex.image as HTMLCanvasElement;
+    tex.dispose();
+    return c;
+  };
+
+  switch (id) {
+    case "pine":
+      return {
+        map: extractAndDispose(createProceduralPineTexture(dummyAlpha, 1, false, size)),
+      };
+    case "snowPine":
+      return {
+        map: extractAndDispose(createProceduralPineTexture(dummyAlpha, 1, true, size)),
+      };
+    case "broadleaf":
+      return {
+        map: extractAndDispose(
+          createProceduralBroadleafTexture(dummyAlpha, 1, false, size)
+        ),
+      };
+    case "snowBroadleaf":
+      return {
+        map: extractAndDispose(
+          createProceduralBroadleafTexture(dummyAlpha, 1, true, size)
+        ),
+      };
+    case "lilypad":
+      return { map: extractAndDispose(createLilypadTexture(1, size)) };
+    case "lotus":
+      return { map: extractAndDispose(createLotusTexture(1, size)) };
+    case "poolIce": {
+      const t = createCrackedIceTextures(1, size);
+      return { map: extractAndDispose(t.map), bump: extractAndDispose(t.bump) };
+    }
+    case "poolQuicksand": {
+      const t = createQuicksandTextures(1, size);
+      return { map: extractAndDispose(t.map), bump: extractAndDispose(t.bump) };
+    }
+    case "poolBog": {
+      const t = createMurkyBogTextures(1, size);
+      return { map: extractAndDispose(t.map), bump: extractAndDispose(t.bump) };
+    }
+    case "poolMagma": {
+      const t = createMagmaTextures(1, size);
+      return {
+        map: extractAndDispose(t.map),
+        bump: extractAndDispose(t.bump),
+        emissive: extractAndDispose(t.emissive),
+      };
+    }
+    case "cactus": {
+      const t = createCactusTextures(1, size);
+      return { map: extractAndDispose(t.map), bump: extractAndDispose(t.bump) };
+    }
+    case "basalt": {
+      const t = createBasaltTextures(1, size);
+      return { map: extractAndDispose(t.map), bump: extractAndDispose(t.bump) };
+    }
+    case "bark": {
+      const h = new Float32Array(size * size);
+      const map = buildPixelTexture(
+        size,
+        (u, v, x, y) => {
+          const warp = (tileableFbm(u, v, 4, 4, 1101, 3) - 0.5) * 0.08;
+          const furrow = tileableFbm(u + warp, v, 22, 5, 1109, 4);
+          const grain = tileableFbm(u, v, 48, 12, 1117, 2);
+          const lichen = tileableFbm(u, v, 7, 7, 1129, 3);
+          const hVal = Math.min(1, Math.max(0, furrow * 0.72 + grain * 0.28));
+          h[y * size + x] = hVal;
+          let r = 82 + hVal * 68;
+          let g = 64 + hVal * 52;
+          let b = 48 + hVal * 38;
+          if (lichen > 0.74) {
+            const lm = (lichen - 0.74) / 0.26;
+            r = r * (1 - lm * 0.35) + 124 * lm * 0.35;
+            g = g * (1 - lm * 0.35) + 144 * lm * 0.35;
+            b = b * (1 - lm * 0.35) + 108 * lm * 0.35;
+          }
+          return [r, g, b];
+        },
+        true,
+        1
+      );
+      const bump = buildBumpFromHeightArray(size, h);
+      return { map: extractAndDispose(map), bump: extractAndDispose(bump) };
+    }
+    case "rock": {
+      const h = new Float32Array(size * size);
+      const map = buildPixelTexture(
+        size,
+        (u, v, x, y) => {
+          const base = tileableFbm(u, v, 8, 8, 3301, 4);
+          const crack = Math.abs(tileableFbm(u, v, 14, 14, 3313, 3) - 0.5) * 2.0;
+          const speck = hash2D(x, y, 3329);
+          const hVal = Math.min(1, Math.max(0, base * 0.65 + crack * 0.35));
+          h[y * size + x] = hVal;
+          return [
+            128 + hVal * 72 + (speck - 0.5) * 26,
+            130 + hVal * 70 + (speck - 0.5) * 24,
+            132 + hVal * 68 + (speck - 0.5) * 22,
+          ];
+        },
+        true,
+        1
+      );
+      const bump = buildBumpFromHeightArray(size, h);
+      return { map: extractAndDispose(map), bump: extractAndDispose(bump) };
+    }
+    case "mud": {
+      const h = new Float32Array(size * size);
+      const map = buildPixelTexture(
+        size,
+        (u, v, x, y) => {
+          const swirl = tileableFbm(u, v, 5, 5, 5501, 4);
+          const silt = tileableFbm(u, v, 18, 18, 5519, 3);
+          const micro = tileableFbm(u, v, 48, 48, 5531, 2);
+          const grit = hash2D(x, y, 5557);
+          const radial = Math.hypot(u - 0.5, v - 0.5);
+          const ripple = Math.sin(radial * 44.0 + swirl * 6.5) * 0.5 + 0.5;
+          const hVal = Math.min(
+            1,
+            Math.max(0, swirl * 0.42 + silt * 0.33 + micro * 0.15 + ripple * 0.1)
+          );
+          h[y * size + x] = hVal;
+          let r = 115 + hVal * 95 + (grit - 0.5) * 18;
+          let g = 112 + hVal * 92 + (grit - 0.5) * 16;
+          let b = 108 + hVal * 88 + (grit - 0.5) * 14;
+          if (grit > 0.96) {
+            r += 28;
+            g += 26;
+            b += 24;
+          }
+          return [r, g, b];
+        },
+        true,
+        1
+      );
+      const bump = buildBumpFromHeightArray(size, h);
+      return { map: extractAndDispose(map), bump: extractAndDispose(bump) };
+    }
+    case "riverWater": {
+      const h = new Float32Array(size * size);
+      const map = buildPixelTexture(
+        size,
+        (u, v, x, y) => {
+          const flow1 = tileableFbm(u, v, 8, 3, 731, 4);
+          const flow2 = tileableFbm(u + 0.35, v + 0.15, 16, 6, 811, 3);
+          const streak =
+            Math.sin((u * 14 + flow1 * 4.5) * Math.PI * 2) * 0.5 + 0.5;
+          const foam = smoothstep((flow1 * 0.65 + streak * 0.35 - 0.66) / 0.28);
+          const hv = flow1 * 0.55 + flow2 * 0.3 + streak * 0.15;
+          h[y * size + x] = hv;
+          const base = 185 + hv * 48 + foam * 26;
+          return [
+            Math.min(255, base * 0.88),
+            Math.min(255, base * 0.96),
+            Math.min(255, base * 1.02),
+          ];
+        },
+        true,
+        1
+      );
+      const bump = buildBumpFromHeightArray(size, h);
+      return { map: extractAndDispose(map), bump: extractAndDispose(bump) };
+    }
+    case "sandstone": {
+      const h = new Float32Array(size * size);
+      const map = buildPixelTexture(
+        size,
+        (u, v, x, y) => {
+          const strata =
+            Math.sin(v * Math.PI * 14 + tileableFbm(u, v, 3, 3, 901, 2) * 3.0) *
+              0.5 +
+            0.5;
+          const grit = hash2D(x, y, 907);
+          const hv = strata * 0.72 + grit * 0.28;
+          h[y * size + x] = hv;
+          return [176 + hv * 54, 118 + hv * 44, 72 + hv * 30];
+        },
+        true,
+        1
+      );
+      const bump = buildBumpFromHeightArray(size, h);
+      return { map: extractAndDispose(map), bump: extractAndDispose(bump) };
+    }
+    case "slate": {
+      const h = new Float32Array(size * size);
+      const map = buildPixelTexture(
+        size,
+        (u, v, x, y) => {
+          const grain = tileableFbm(u, v, 4, 12, 919, 3);
+          const cleavage = Math.sin(v * Math.PI * 22 + grain * 2.2) * 0.5 + 0.5;
+          const hv = grain * 0.55 + cleavage * 0.45;
+          h[y * size + x] = hv;
+          return [78 + hv * 42, 86 + hv * 44, 98 + hv * 46];
+        },
+        true,
+        1
+      );
+      const bump = buildBumpFromHeightArray(size, h);
+      return { map: extractAndDispose(map), bump: extractAndDispose(bump) };
+    }
+    case "crystal": {
+      const map = buildPixelTexture(
+        size,
+        (u, v) => {
+          const facet = tileableFbm(u, v, 6, 4, 937, 3);
+          const sheen = Math.pow(
+            Math.max(0, Math.sin((u + v * 0.4) * Math.PI * 8)),
+            3
+          );
+          return [
+            Math.min(255, 160 + facet * 55 + sheen * 40),
+            Math.min(255, 218 + facet * 28 + sheen * 18),
+            Math.min(255, 238 + facet * 16 + sheen * 12),
+          ];
+        },
+        true,
+        1
+      );
+      return { map: extractAndDispose(map) };
+    }
+    case "obsidian": {
+      const map = buildPixelTexture(
+        size,
+        (u, v) => {
+          const conchoidal = tileableFbm(u, v, 5, 5, 953, 3);
+          const gleam = Math.pow(
+            Math.max(0, Math.sin((u * 3 - v * 2 + conchoidal) * Math.PI * 4)),
+            4
+          );
+          return [
+            28 + conchoidal * 22 + gleam * 32,
+            24 + conchoidal * 20 + gleam * 38,
+            38 + conchoidal * 28 + gleam * 52,
+          ];
+        },
+        true,
+        1
+      );
+      return { map: extractAndDispose(map) };
+    }
+  }
 }

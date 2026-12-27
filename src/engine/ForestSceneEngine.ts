@@ -15,15 +15,18 @@ import {
   BrushCircle,
   BrushPoint,
   CameraPresetId,
+  ExportTextureQualitySettings,
   GraphicsQuality,
   LightingPresetId,
   ObjectBrushAction,
   ObjectBrushTarget,
+  PoolTextureKind,
   SavedCameraState,
   SavedMaterialOverride,
   SculptOp,
   StoneTypeId,
   StylePresetId,
+  SurfaceZoneCategory,
   TextureTargetId,
   WorldState,
   WorldStats,
@@ -31,8 +34,10 @@ import {
 } from "../types/world";
 import {
   BiomeExportGroup,
+  DEFAULT_EXPORT_TEXTURE_QUALITY,
   exportSceneFBX,
   exportSceneGLB,
+  exportSceneMaterialsMat,
   exportSceneTexturesZip,
 } from "./exporters";
 import {
@@ -147,6 +152,7 @@ interface BiomeSceneBucket {
   group: THREE.Group;
   terrainMeshes: THREE.Mesh[];
   poolMesh: THREE.Mesh | null;
+  poolMeshes: THREE.Mesh[];
   riverMeshes: THREE.Mesh[];
   drawnWaterMeshes: THREE.Mesh[];
   pineTrunk: THREE.InstancedMesh | null;
@@ -560,7 +566,7 @@ export class ForestSceneEngine {
       this.sharedGeos = createTreeGeometrySet(nextState);
     }
 
-    if (options.rebuildWorld) {
+    if (options.rebuildWorld || qualityChanged) {
       this.rebuildWorld();
     } else if (options.updateSelectionOutline) {
       this.rebuildSelectionOutline();
@@ -905,6 +911,7 @@ export class ForestSceneEngine {
         poolKind: bucket.biome.poolKind,
         terrainMeshes: bucket.terrainMeshes,
         poolMesh: bucket.poolMesh,
+        poolMeshes: bucket.poolMeshes,
         riverMeshes: bucket.riverMeshes,
         drawnWaterMeshes: bucket.drawnWaterMeshes,
         pineTrunk: bucket.pineTrunk,
@@ -920,16 +927,23 @@ export class ForestSceneEngine {
     return groups;
   }
 
-  public async exportGLB(): Promise<{ filename: string; cancelled: boolean }> {
+  public async exportGLB(
+    textureQuality: ExportTextureQualitySettings = DEFAULT_EXPORT_TEXTURE_QUALITY
+  ): Promise<{ filename: string; cancelled: boolean }> {
     return exportSceneGLB({
       seed: this.state.seed,
       biomeGroups: this.getExportBiomeGroups(),
       textures: this.sharedTextures,
       customOverrides: this.customOverrides,
+      evaluator: this.evaluator,
+      textureQuality,
+      separateSurfaceZones: this.state.separateSurfaceZones,
     });
   }
 
-  public async exportFBX(): Promise<{
+  public async exportFBX(
+    textureQuality: ExportTextureQualitySettings = DEFAULT_EXPORT_TEXTURE_QUALITY
+  ): Promise<{
     filename: string;
     meshCount: number;
     cancelled: boolean;
@@ -939,10 +953,15 @@ export class ForestSceneEngine {
       biomeGroups: this.getExportBiomeGroups(),
       textures: this.sharedTextures,
       customOverrides: this.customOverrides,
+      evaluator: this.evaluator,
+      textureQuality,
+      separateSurfaceZones: this.state.separateSurfaceZones,
     });
   }
 
-  public async exportTexturesZip(): Promise<{
+  public async exportTexturesZip(
+    textureQuality: ExportTextureQualitySettings = DEFAULT_EXPORT_TEXTURE_QUALITY
+  ): Promise<{
     filename: string;
     count: number;
     cancelled: boolean;
@@ -952,6 +971,28 @@ export class ForestSceneEngine {
       biomeGroups: this.getExportBiomeGroups(),
       textures: this.sharedTextures,
       customOverrides: this.customOverrides,
+      evaluator: this.evaluator,
+      textureQuality,
+      separateSurfaceZones: this.state.separateSurfaceZones,
+    });
+  }
+
+  public async exportMaterialsMat(
+    textureQuality: ExportTextureQualitySettings = DEFAULT_EXPORT_TEXTURE_QUALITY
+  ): Promise<{
+    filename: string;
+    materialCount: number;
+    textureCount: number;
+    cancelled: boolean;
+  }> {
+    return exportSceneMaterialsMat({
+      seed: this.state.seed,
+      biomeGroups: this.getExportBiomeGroups(),
+      textures: this.sharedTextures,
+      customOverrides: this.customOverrides,
+      evaluator: this.evaluator,
+      textureQuality,
+      separateSurfaceZones: this.state.separateSurfaceZones,
     });
   }
 
@@ -1049,6 +1090,7 @@ export class ForestSceneEngine {
       group,
       terrainMeshes: [],
       poolMesh: null,
+      poolMeshes: [],
       riverMeshes: [],
       drawnWaterMeshes: [],
       pineTrunk: null,
@@ -1597,6 +1639,42 @@ export class ForestSceneEngine {
   }
 
   private buildBiomePoolsRiversAndWaters(): void {
+    const separate = Boolean(this.state.separateSurfaceZones);
+    const categoryGroups = new Map<SurfaceZoneCategory, THREE.Group>();
+    const categoryCounters: Record<SurfaceZoneCategory, number> = {
+      Mud: 0,
+      Water: 0,
+      Ice: 0,
+      Magma: 0,
+    };
+
+    const poolCategoryForKind = (kind: PoolTextureKind): SurfaceZoneCategory => {
+      if (kind === "ice") return "Ice";
+      if (kind === "magma") return "Magma";
+      return "Mud";
+    };
+
+    const attachSurfaceMesh = (
+      mesh: THREE.Mesh,
+      bucket: BiomeSceneBucket,
+      category: SurfaceZoneCategory
+    ): void => {
+      mesh.userData.surfaceZoneCategory = category;
+      if (separate) {
+        categoryCounters[category] += 1;
+        mesh.name = `${category}${categoryCounters[category]}`;
+        let grp = categoryGroups.get(category);
+        if (!grp) {
+          grp = new THREE.Group();
+          grp.name = category;
+          categoryGroups.set(category, grp);
+        }
+        grp.add(mesh);
+      } else {
+        bucket.group.add(mesh);
+      }
+    };
+
     // 1. Per-biome pool surfaces (ice, quicksand, murky bog, glowing magma, mud)
     const sites = this.evaluator.puddleSites;
     const byBiome = new Map<BiomeId, typeof sites>();
@@ -1612,42 +1690,76 @@ export class ForestSceneEngine {
     byBiome.forEach((biomeSites, biomeId) => {
       const bucket = this.getOrCreateBiomeBucket(biomeId);
       const biome = bucket.biome;
-      const parts: THREE.BufferGeometry[] = [];
-
-      biomeSites.forEach((s) => {
-        const side = s.halfSide * 2.0;
-        const g = new THREE.PlaneGeometry(side, side, segs, segs);
-        g.rotateX(-Math.PI * 0.5);
-        const pos = g.attributes.position;
-        const norm = g.attributes.normal;
-        const uv = g.attributes.uv;
-
-        const localUvScale =
-          biome.poolKind === "quicksand"
-            ? 1.0
-            : biome.poolKind === "ice" || biome.poolKind === "magma"
-            ? Math.max(1.0, uvScale * 0.85)
-            : uvScale;
-
-        for (let i = 0; i < pos.count; i++) {
-          const x = s.x + pos.getX(i);
-          const z = s.z + pos.getZ(i);
-          pos.setXYZ(i, x, s.waterY, z);
-          norm.setXYZ(i, 0, 1, 0);
-          if (uv) {
-            uv.setXY(i, uv.getX(i) * localUvScale, uv.getY(i) * localUvScale);
-          }
-        }
-        parts.push(g.index ? g.toNonIndexed() : g);
-      });
-
-      const merged = mergeNonIndexedGeometries(parts);
+      const category = poolCategoryForKind(biome.poolKind);
       const mat = this.createPoolMaterialForBiome(biome);
-      const mesh = new THREE.Mesh(merged, mat);
-      mesh.name = `${biome.shortName}_Pools_${biome.poolKind}`;
-      mesh.receiveShadow = true;
-      bucket.group.add(mesh);
-      bucket.poolMesh = mesh;
+
+      if (separate) {
+        biomeSites.forEach((s) => {
+          const side = s.halfSide * 2.0;
+          const g = new THREE.PlaneGeometry(side, side, segs, segs);
+          g.rotateX(-Math.PI * 0.5);
+          const pos = g.attributes.position;
+          const norm = g.attributes.normal;
+          const uv = g.attributes.uv;
+
+          const localUvScale =
+            biome.poolKind === "quicksand"
+              ? 1.0
+              : biome.poolKind === "ice" || biome.poolKind === "magma"
+              ? Math.max(1.0, uvScale * 0.85)
+              : uvScale;
+
+          for (let i = 0; i < pos.count; i++) {
+            const x = s.x + pos.getX(i);
+            const z = s.z + pos.getZ(i);
+            pos.setXYZ(i, x, s.waterY, z);
+            norm.setXYZ(i, 0, 1, 0);
+            if (uv) {
+              uv.setXY(i, uv.getX(i) * localUvScale, uv.getY(i) * localUvScale);
+            }
+          }
+          const mesh = new THREE.Mesh(g, mat);
+          mesh.receiveShadow = true;
+          attachSurfaceMesh(mesh, bucket, category);
+          bucket.poolMeshes.push(mesh);
+        });
+      } else {
+        const parts: THREE.BufferGeometry[] = [];
+
+        biomeSites.forEach((s) => {
+          const side = s.halfSide * 2.0;
+          const g = new THREE.PlaneGeometry(side, side, segs, segs);
+          g.rotateX(-Math.PI * 0.5);
+          const pos = g.attributes.position;
+          const norm = g.attributes.normal;
+          const uv = g.attributes.uv;
+
+          const localUvScale =
+            biome.poolKind === "quicksand"
+              ? 1.0
+              : biome.poolKind === "ice" || biome.poolKind === "magma"
+              ? Math.max(1.0, uvScale * 0.85)
+              : uvScale;
+
+          for (let i = 0; i < pos.count; i++) {
+            const x = s.x + pos.getX(i);
+            const z = s.z + pos.getZ(i);
+            pos.setXYZ(i, x, s.waterY, z);
+            norm.setXYZ(i, 0, 1, 0);
+            if (uv) {
+              uv.setXY(i, uv.getX(i) * localUvScale, uv.getY(i) * localUvScale);
+            }
+          }
+          parts.push(g.index ? g.toNonIndexed() : g);
+        });
+
+        const merged = mergeNonIndexedGeometries(parts);
+        const mesh = new THREE.Mesh(merged, mat);
+        mesh.name = `${biome.shortName}_Pools_${biome.poolKind}`;
+        mesh.receiveShadow = true;
+        attachSurfaceMesh(mesh, bucket, category);
+        bucket.poolMesh = mesh;
+      }
     });
 
     // 2. Procedural & Manual Contoured 3D River Ribbons (ZERO cross-subdivision, terrain-sloped)
@@ -1676,7 +1788,7 @@ export class ForestSceneEngine {
       const mesh = new THREE.Mesh(geo, mat);
       mesh.name = `${biome.shortName}_${river.isManual ? "Manual" : "Proc"}_River_${idx}`;
       mesh.receiveShadow = true;
-      bucket.group.add(mesh);
+      attachSurfaceMesh(mesh, bucket, "Water");
       bucket.riverMeshes.push(mesh);
     });
 
@@ -1691,6 +1803,7 @@ export class ForestSceneEngine {
 
       let mat: THREE.MeshStandardMaterial;
       let label: string;
+      let category: SurfaceZoneCategory;
       if (water.kind === "ice") {
         mat = new THREE.MeshStandardMaterial({
           map: this.sharedTextures.poolIce,
@@ -1706,6 +1819,7 @@ export class ForestSceneEngine {
           side: THREE.DoubleSide,
         });
         label = "DrawnIce";
+        category = "Ice";
       } else if (water.kind === "mud") {
         mat = new THREE.MeshStandardMaterial({
           map: this.customOverrides.mud ?? this.sharedTextures.mud,
@@ -1717,6 +1831,7 @@ export class ForestSceneEngine {
           side: THREE.DoubleSide,
         });
         label = "DrawnMud";
+        category = "Mud";
       } else {
         mat = new THREE.MeshStandardMaterial({
           map: this.sharedTextures.riverWater,
@@ -1730,12 +1845,13 @@ export class ForestSceneEngine {
           side: THREE.DoubleSide,
         });
         label = "DrawnWater";
+        category = "Water";
       }
 
       const mesh = new THREE.Mesh(geo, mat);
       mesh.name = `${bucket.biome.shortName}_${label}_${idx}`;
       mesh.receiveShadow = true;
-      bucket.group.add(mesh);
+      attachSurfaceMesh(mesh, bucket, category);
       bucket.drawnWaterMeshes.push(mesh);
     });
 
@@ -1772,12 +1888,26 @@ export class ForestSceneEngine {
       mesh.position.set(crater.x, crater.poolY, crater.z);
       mesh.name = `${bucket.biome.shortName}_${isVolcano ? "LavaCrater" : "MudCrater"}_${idx}`;
       mesh.receiveShadow = true;
-      bucket.group.add(mesh);
+      attachSurfaceMesh(mesh, bucket, isVolcano ? "Magma" : "Mud");
       bucket.drawnWaterMeshes.push(mesh);
     });
+
+    if (separate) {
+      (["Mud", "Water", "Ice", "Magma"] as SurfaceZoneCategory[]).forEach(
+        (cat) => {
+          const grp = categoryGroups.get(cat);
+          if (grp && grp.children.length > 0) {
+            this.forestGroup.add(grp);
+          }
+        }
+      );
+    }
   }
 
   private populateSwampLilypadsAndLotus(): void {
+    const density = Math.max(0, Math.min(2, this.state.lilypadDensity ?? 1.0));
+    if (density <= 0.001) return;
+
     const placedPads: Array<{ x: number; z: number; r: number }> = [];
 
     const tryAddPad = (
@@ -1842,10 +1972,11 @@ export class ForestSceneEngine {
       );
 
       const areaRadius = Math.max(0.9, s.halfSide * 0.82);
-      const targetPads = Math.max(
+      const baseTarget = Math.max(
         5,
         Math.min(22, Math.round(areaRadius * areaRadius * 1.25))
       );
+      const targetPads = Math.max(0, Math.round(baseTarget * density));
       let placed = 0;
       for (
         let attempt = 0;
@@ -1879,7 +2010,9 @@ export class ForestSceneEngine {
         if (!biome.hasLilypads) continue;
         const bucket = this.getOrCreateBiomeBucket(biome.id);
 
-        const attemptsHere = 2;
+        const riverAttempts = 2 * density;
+        const whole = Math.floor(riverAttempts);
+        const attemptsHere = whole + (rng() < riverAttempts - whole ? 1 : 0);
         for (let a = 0; a < attemptsHere; a++) {
           const offset = (rng() - 0.5) * s.halfWidth * 1.5;
           const px = s.x + s.nx * offset;
@@ -1898,7 +2031,8 @@ export class ForestSceneEngine {
         if (!biome.hasLilypads) return;
         const bucket = this.getOrCreateBiomeBucket(biome.id);
 
-        const target = Math.max(3, Math.min(10, Math.round(c.radius * 1.1)));
+        const baseTarget = Math.max(3, Math.min(10, Math.round(c.radius * 1.1)));
+        const target = Math.max(0, Math.round(baseTarget * density));
         let placed = 0;
         for (let a = 0; a < target * 8 && placed < target; a++) {
           const ang = rng() * Math.PI * 2;

@@ -28,6 +28,7 @@ import {
   ZONE_SIZE,
 } from "./data/biomes";
 import { ForestSceneEngine } from "./engine/ForestSceneEngine";
+import { DEFAULT_EXPORT_TEXTURE_QUALITY } from "./engine/exporters";
 import {
   deleteProjectFromStorage,
   exportProjectJson,
@@ -44,6 +45,7 @@ import {
   BrushPoint,
   CameraPresetId,
   DockPosition,
+  ExportTextureQualitySettings,
   GridPresetId,
   ManualStoneItem,
   ManualTreeItem,
@@ -117,6 +119,8 @@ function SylvanWorldApp({
   const [matKeywords, setMatKeywords] = useState(
     () => initialDraft?.ui?.matKeywords ?? ""
   );
+  const [exportQuality, setExportQuality] =
+    useState<ExportTextureQualitySettings>(DEFAULT_EXPORT_TEXTURE_QUALITY);
   const [contextLost, setContextLost] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [stats, setStats] = useState<WorldStats>({
@@ -1273,23 +1277,30 @@ function SylvanWorldApp({
 
   const handleExportGLB = useCallback(async () => {
     if (!engineRef.current) return;
-    showToast("Exporting .GLB world...");
+    showToast(
+      `Exporting .GLB (${exportQuality.terrain}px terrain)...`,
+      6000
+    );
     try {
-      const { filename, cancelled } = await engineRef.current.exportGLB();
+      const { filename, cancelled } =
+        await engineRef.current.exportGLB(exportQuality);
       showToast(cancelled ? "GLB export cancelled" : `Exported ${filename}`);
     } catch (err) {
       showToast(
         `GLB export failed: ${err instanceof Error ? err.message : "error"}`
       );
     }
-  }, [showToast]);
+  }, [exportQuality, showToast]);
 
   const handleExportFBX = useCallback(async () => {
     if (!engineRef.current) return;
-    showToast("Building Binary .FBX 7.4...");
+    showToast(
+      `Building .FBX 7.4 (${exportQuality.terrain}px terrain)...`,
+      6000
+    );
     try {
       const { filename, meshCount, cancelled } =
-        await engineRef.current.exportFBX();
+        await engineRef.current.exportFBX(exportQuality);
       showToast(
         cancelled
           ? "FBX export cancelled"
@@ -1300,14 +1311,38 @@ function SylvanWorldApp({
         `FBX export failed: ${err instanceof Error ? err.message : "error"}`
       );
     }
-  }, [showToast]);
+  }, [exportQuality, showToast]);
+
+  const handleExportMat = useCallback(async () => {
+    if (!engineRef.current) return;
+    showToast(
+      `Exporting Unity .MAT + assigned textures (${exportQuality.terrain}px terrain)...`,
+      6000
+    );
+    try {
+      const { filename, materialCount, textureCount, cancelled } =
+        await engineRef.current.exportMaterialsMat(exportQuality);
+      showToast(
+        cancelled
+          ? ".MAT export cancelled"
+          : `Exported ${filename} (${materialCount} mats, ${textureCount} textures)`
+      );
+    } catch (err) {
+      showToast(
+        `.MAT export failed: ${err instanceof Error ? err.message : "error"}`
+      );
+    }
+  }, [exportQuality, showToast]);
 
   const handleExportZip = useCallback(async () => {
     if (!engineRef.current) return;
-    showToast("Packaging PNG textures...");
+    showToast(
+      `Packaging PNG textures (${exportQuality.terrain}px terrain)...`,
+      6000
+    );
     try {
       const { filename, count, cancelled } =
-        await engineRef.current.exportTexturesZip();
+        await engineRef.current.exportTexturesZip(exportQuality);
       showToast(
         cancelled
           ? "ZIP export cancelled"
@@ -1318,7 +1353,7 @@ function SylvanWorldApp({
         `ZIP export failed: ${err instanceof Error ? err.message : "error"}`
       );
     }
-  }, [showToast]);
+  }, [exportQuality, showToast]);
 
   return (
     <div
@@ -1658,7 +1693,10 @@ function SylvanWorldApp({
         onResetMaterials={handleResetMaterials}
         onExportGLB={handleExportGLB}
         onExportFBX={handleExportFBX}
+        onExportMat={handleExportMat}
         onExportZip={handleExportZip}
+        exportQuality={exportQuality}
+        onExportQualityChange={setExportQuality}
       />
 
       {/* Toast Notification */}

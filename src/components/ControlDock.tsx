@@ -63,11 +63,14 @@ import {
   STONE_TYPE_LIST,
 } from "../data/biomes";
 import { isTauriRuntime, pickJsonProjectFile } from "../utils/fileIO";
+import { getZoneTerrainSegments } from "../engine/geometry";
 import {
   BiomeId,
   CameraPresetId,
   DockPosition,
   DockTabId,
+  ExportTextureQualitySettings,
+  ExportTextureResolution,
   GraphicsQuality,
   GridPresetId,
   LandformKind,
@@ -191,7 +194,10 @@ interface ControlDockProps {
   onResetMaterials: () => void;
   onExportGLB: () => void;
   onExportFBX: () => void;
+  onExportMat: () => void;
   onExportZip: () => void;
+  exportQuality: ExportTextureQualitySettings;
+  onExportQualityChange: (next: ExportTextureQualitySettings) => void;
 }
 
 interface SliderRowProps {
@@ -308,7 +314,10 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   onResetMaterials,
   onExportGLB,
   onExportFBX,
+  onExportMat,
   onExportZip,
+  exportQuality,
+  onExportQualityChange,
 }) => {
   const { mode, colors, toggleMode } = useExpressiveTheme();
   const [projectName, setProjectName] = useState("");
@@ -2304,7 +2313,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
         {activeTab === "trees" && (
           <div
             style={{ backgroundColor: colors.cardSurface }}
-            className="rounded-[16px] p-3.5 grid grid-cols-2 sm:grid-cols-3 gap-x-5 gap-y-3"
+            className="rounded-[16px] p-3.5 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-x-5 gap-y-3"
           >
             <SliderRow
               label="Pine / Broadleaf Mix"
@@ -2379,6 +2388,20 @@ export const ControlDock: React.FC<ControlDockProps> = ({
               value={state.treeSpacing}
               onChange={(treeSpacing) =>
                 onUpdateState({ treeSpacing }, { rebuildWorld: true })
+              }
+            />
+            <SliderRow
+              label="Lilypad Quantity"
+              valueLabel={`${Math.round(state.lilypadDensity * 100)}%`}
+              min={0}
+              max={200}
+              step={5}
+              value={Math.round(state.lilypadDensity * 100)}
+              onChange={(pct) =>
+                onUpdateState(
+                  { lilypadDensity: pct / 100 },
+                  { rebuildWorld: true }
+                )
               }
             />
           </div>
@@ -2700,29 +2723,53 @@ export const ControlDock: React.FC<ControlDockProps> = ({
               style={{ backgroundColor: colors.cardSurface }}
               className={`${cardRight("md:col-span-4")} p-3.5 flex flex-col justify-between gap-2.5`}
             >
-              <div className="grid grid-cols-2 gap-3">
-                <SliderRow
-                  label="Crater Radius"
-                  valueLabel={`${state.craterRadiusScale.toFixed(2)}×`}
-                  min={0.45}
-                  max={6.0}
-                  step={0.05}
-                  value={state.craterRadiusScale}
-                  onChange={(craterRadiusScale) =>
-                    onUpdateState({ craterRadiusScale }, { rebuildWorld: true })
-                  }
-                />
-                <SliderRow
-                  label="Subdivide Pools"
-                  valueLabel={`${state.mudSubdiv}× (${state.mudSubdiv * 4}²)`}
-                  min={1}
-                  max={24}
-                  step={1}
-                  value={state.mudSubdiv}
-                  onChange={(mudSubdiv) =>
-                    onUpdateState({ mudSubdiv }, { rebuildWorld: true })
-                  }
-                />
+              <div className="flex flex-col gap-2.5">
+                {(() => {
+                  const zoneCount = Math.max(1, Object.keys(state.zones).length);
+                  const segs = getZoneTerrainSegments(
+                    zoneCount,
+                    state.graphicsQuality,
+                    state.terrainSubdiv
+                  );
+                  const trisK = Math.round((segs * segs * 2) / 1000);
+                  return (
+                    <SliderRow
+                      label="Terrain Polygons"
+                      valueLabel={`${segs}² (${trisK}k tris)`}
+                      min={0.5}
+                      max={2.0}
+                      step={0.25}
+                      value={state.terrainSubdiv ?? 1.0}
+                      onChange={(terrainSubdiv) =>
+                        onUpdateState({ terrainSubdiv }, { rebuildWorld: true })
+                      }
+                    />
+                  );
+                })()}
+                <div className="grid grid-cols-2 gap-3">
+                  <SliderRow
+                    label="Crater Radius"
+                    valueLabel={`${state.craterRadiusScale.toFixed(2)}×`}
+                    min={0.45}
+                    max={6.0}
+                    step={0.05}
+                    value={state.craterRadiusScale}
+                    onChange={(craterRadiusScale) =>
+                      onUpdateState({ craterRadiusScale }, { rebuildWorld: true })
+                    }
+                  />
+                  <SliderRow
+                    label="Subdivide Pools"
+                    valueLabel={`${state.mudSubdiv}× (${state.mudSubdiv * 4}²)`}
+                    min={1}
+                    max={24}
+                    step={1}
+                    value={state.mudSubdiv}
+                    onChange={(mudSubdiv) =>
+                      onUpdateState({ mudSubdiv }, { rebuildWorld: true })
+                    }
+                  />
+                </div>
               </div>
 
               <div className="flex flex-col gap-1.5">
@@ -2777,6 +2824,35 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                     onUpdateState({ puddleMode }, { rebuildWorld: true })
                   }
                 />
+
+                <button
+                  type="button"
+                  title="Separate Mud, Water & Ice into Mud1/Water1/Ice1 groups"
+                  aria-label="Toggle separate Mud, Water, and Ice zones"
+                  aria-pressed={state.separateSurfaceZones}
+                  onClick={() =>
+                    onUpdateState(
+                      { separateSurfaceZones: !state.separateSurfaceZones },
+                      { rebuildWorld: true }
+                    )
+                  }
+                  style={{
+                    backgroundColor: state.separateSurfaceZones
+                      ? colors.buttonPrimary
+                      : colors.nestedElementSurface,
+                    color: state.separateSurfaceZones
+                      ? colors.buttonPrimaryText
+                      : colors.textPrimary,
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer transition-colors hover:opacity-90"
+                >
+                  <Layers className="w-3 h-3 shrink-0" />
+                  <span className="truncate">
+                    {state.separateSurfaceZones
+                      ? "Separate Zones: On"
+                      : "Separate Mud / Water / Ice"}
+                  </span>
+                </button>
               </div>
             </div>
           </div>
@@ -3087,12 +3163,80 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                   className="text-[10px] mt-0.5 leading-snug"
                   style={{ color: colors.textSecondary }}
                 >
-                  Grouped by biome with all 6 stone types, trees, rivers &amp;
-                  ice/mud surfaces.
+                  Unity .MAT includes only assigned textures at the chosen
+                  resolution.
                 </p>
               </div>
 
+              <div className="flex flex-col gap-1">
+                {(
+                  [
+                    { key: "terrain", label: "Terrain" },
+                    { key: "water", label: "Water" },
+                    { key: "foliage", label: "Foliage" },
+                    { key: "rocks", label: "Rocks" },
+                  ] as const
+                ).map((row) => (
+                  <div
+                    key={row.key}
+                    className="flex items-center justify-between gap-1.5"
+                  >
+                    <span
+                      className="text-[10px] font-medium shrink-0"
+                      style={{ color: colors.textSecondary }}
+                    >
+                      {row.label}
+                    </span>
+                    <SegmentedSelector<string>
+                      compact
+                      insideCard
+                      value={String(exportQuality[row.key])}
+                      onChange={(val) =>
+                        onExportQualityChange({
+                          ...exportQuality,
+                          [row.key]: Number(val) as ExportTextureResolution,
+                        })
+                      }
+                      options={[
+                        { value: "512", label: "512" },
+                        { value: "1024", label: "1K" },
+                        { value: "2048", label: "2K" },
+                        { value: "4096", label: "4K" },
+                      ]}
+                    />
+                  </div>
+                ))}
+              </div>
+
               <div className="flex flex-col gap-1.5">
+                <button
+                  type="button"
+                  title="Export separate Mud, Water & Ice groups (Mud1, Water1, Ice1...)"
+                  aria-label="Toggle separate Mud, Water, and Ice export groups"
+                  aria-pressed={state.separateSurfaceZones}
+                  onClick={() =>
+                    onUpdateState(
+                      { separateSurfaceZones: !state.separateSurfaceZones },
+                      { rebuildWorld: true }
+                    )
+                  }
+                  style={{
+                    backgroundColor: state.separateSurfaceZones
+                      ? colors.buttonPrimary
+                      : colors.nestedElementSurface,
+                    color: state.separateSurfaceZones
+                      ? colors.buttonPrimaryText
+                      : colors.textPrimary,
+                  }}
+                  className="w-full py-1 px-2.5 inline-flex items-center justify-center gap-1.5 rounded-full text-[10px] font-semibold cursor-pointer transition-colors hover:opacity-90"
+                >
+                  <Layers className="w-3 h-3 shrink-0" />
+                  <span className="truncate">
+                    {state.separateSurfaceZones
+                      ? "Mud / Water / Ice Split: On"
+                      : "Split Mud / Water / Ice"}
+                  </span>
+                </button>
                 <button
                   type="button"
                   title="Export .GLB"
@@ -3107,7 +3251,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                   <Download className="w-3.5 h-3.5" />
                   <span>Export .GLB</span>
                 </button>
-                <div className="grid grid-cols-2 gap-1.5">
+                <div className="grid grid-cols-3 gap-1">
                   <button
                     type="button"
                     title="Export .FBX"
@@ -3117,10 +3261,24 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                       backgroundColor: colors.nestedElementSurface,
                       color: colors.textPrimary,
                     }}
-                    className="inline-flex items-center justify-center gap-1 rounded-full py-1 text-[11px] font-semibold cursor-pointer hover:opacity-85"
+                    className="inline-flex items-center justify-center gap-1 rounded-full py-1 text-[10px] font-semibold cursor-pointer hover:opacity-85"
                   >
                     <Box className="w-3 h-3" />
                     <span>.FBX</span>
+                  </button>
+                  <button
+                    type="button"
+                    title="Export Unity .MAT with assigned textures"
+                    aria-label="Export .MAT"
+                    onClick={onExportMat}
+                    style={{
+                      backgroundColor: colors.nestedElementSurface,
+                      color: colors.textPrimary,
+                    }}
+                    className="inline-flex items-center justify-center gap-1 rounded-full py-1 text-[10px] font-semibold cursor-pointer hover:opacity-85"
+                  >
+                    <Layers className="w-3 h-3" />
+                    <span>.MAT</span>
                   </button>
                   <button
                     type="button"
@@ -3131,10 +3289,10 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                       backgroundColor: colors.nestedElementSurface,
                       color: colors.textPrimary,
                     }}
-                    className="inline-flex items-center justify-center gap-1 rounded-full py-1 text-[11px] font-semibold cursor-pointer hover:opacity-85"
+                    className="inline-flex items-center justify-center gap-1 rounded-full py-1 text-[10px] font-semibold cursor-pointer hover:opacity-85"
                   >
                     <Package className="w-3 h-3" />
-                    <span>Textures .ZIP</span>
+                    <span>.ZIP</span>
                   </button>
                 </div>
               </div>

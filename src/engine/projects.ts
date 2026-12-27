@@ -111,6 +111,17 @@ export function normalizeWorldState(raw: Partial<WorldState>): WorldState {
     selectedZone,
     selectedZones,
     chunkPickActive: Boolean(raw.chunkPickActive),
+    lilypadDensity:
+      typeof raw.lilypadDensity === "number" &&
+      Number.isFinite(raw.lilypadDensity)
+        ? Math.max(0, Math.min(2, raw.lilypadDensity))
+        : base.lilypadDensity,
+    separateSurfaceZones: Boolean(raw.separateSurfaceZones),
+    terrainSubdiv:
+      typeof raw.terrainSubdiv === "number" &&
+      Number.isFinite(raw.terrainSubdiv)
+        ? Math.max(0.5, Math.min(2.0, raw.terrainSubdiv))
+        : base.terrainSubdiv,
     customPuddles: Array.isArray(raw.customPuddles) ? raw.customPuddles : [],
     pendingBiomeStrokes: Array.isArray(raw.pendingBiomeStrokes)
       ? raw.pendingBiomeStrokes
