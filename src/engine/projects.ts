@@ -149,6 +149,29 @@ export function normalizeWorldState(raw: Partial<WorldState>): WorldState {
     removedObjects: Array.isArray(raw.removedObjects)
       ? raw.removedObjects
       : [],
+    landformFeatures: Array.isArray(raw.landformFeatures)
+      ? raw.landformFeatures
+          .filter(
+            (lf) =>
+              lf &&
+              Array.isArray(lf.circles) &&
+              lf.circles.length > 0 &&
+              (lf.kind === "mountain" ||
+                lf.kind === "mud_volcano" ||
+                lf.kind === "volcano")
+          )
+          .map((lf, idx) => ({
+            id: typeof lf.id === "string" ? lf.id : `landform_${idx}`,
+            kind: lf.kind,
+            height: Number.isFinite(lf.height) ? lf.height : 12.0,
+            craterDepth: Number.isFinite(lf.craterDepth)
+              ? lf.craterDepth
+              : 0.55,
+            roughness: Number.isFinite(lf.roughness) ? lf.roughness : 0.55,
+            fillLevel: Number.isFinite(lf.fillLevel) ? lf.fillLevel : 0.65,
+            circles: lf.circles,
+          }))
+      : [],
     sculptStrokes: Array.isArray(raw.sculptStrokes) ? raw.sculptStrokes : [],
   };
   return merged;

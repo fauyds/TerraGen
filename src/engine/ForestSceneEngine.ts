@@ -186,6 +186,7 @@ export interface EngineCallbacks {
     targetY: number,
     circles: BrushCircle[]
   ) => void;
+  onCommitLandform?: (circles: BrushCircle[]) => void;
 }
 
 const PARTICLE_COUNT = 260;
@@ -1417,6 +1418,7 @@ export class ForestSceneEngine {
       mode === "biome" ||
       mode === "water" ||
       mode === "objects" ||
+      mode === "landform" ||
       mode === "sculpt"
     ) {
       const colorHex =
@@ -1430,6 +1432,12 @@ export class ForestSceneEngine {
           ? this.state.objectBrushAction === "remove"
             ? "#fb7185"
             : "#4ade80"
+          : mode === "landform"
+          ? this.state.landformKind === "volcano"
+            ? "#fb7138"
+            : this.state.landformKind === "mud_volcano"
+            ? "#a17a54"
+            : "#cbd5e1"
           : mode === "sculpt"
           ? "#fbbf24"
           : BIOME_PRESETS[this.state.drawnBiomeTarget]?.accentSwatch ??
@@ -1523,6 +1531,8 @@ export class ForestSceneEngine {
         ? this.state.waterBrushRadius
         : mode === "objects"
         ? this.state.objectBrushRadius
+        : mode === "landform"
+        ? this.state.landformBrushRadius
         : mode === "sculpt"
         ? this.state.sculptRadius
         : mode === "river"
@@ -1542,6 +1552,12 @@ export class ForestSceneEngine {
         ? this.state.objectBrushAction === "remove"
           ? "#fb7185"
           : "#4ade80"
+        : mode === "landform"
+        ? this.state.landformKind === "volcano"
+          ? "#fb7138"
+          : this.state.landformKind === "mud_volcano"
+          ? "#a17a54"
+          : "#e2e8f0"
         : mode === "sculpt"
         ? "#fbbf24"
         : mode === "river"
@@ -1718,6 +1734,43 @@ export class ForestSceneEngine {
 
       const mesh = new THREE.Mesh(geo, mat);
       mesh.name = `${bucket.biome.shortName}_${label}_${idx}`;
+      mesh.receiveShadow = true;
+      bucket.group.add(mesh);
+      bucket.drawnWaterMeshes.push(mesh);
+    });
+
+    // 4. Volcano Lava & Mud Volcano Crater Pools
+    this.evaluator.landformCraters.forEach((crater, idx) => {
+      if (crater.fillLevel <= 0.04 || crater.poolR <= 0.25) return;
+      const bucket = this.getOrCreateBiomeBucket(crater.dominantBiome);
+      const geo = new THREE.CircleGeometry(crater.poolR, 28);
+      geo.rotateX(-Math.PI * 0.5);
+
+      const isVolcano = crater.kind === "volcano";
+      const mat = isVolcano
+        ? new THREE.MeshStandardMaterial({
+            map: this.sharedTextures.poolMagma,
+            emissiveMap: this.sharedTextures.poolMagma,
+            color: new THREE.Color(0xffffff),
+            emissive: new THREE.Color(0xff5a14),
+            emissiveIntensity: 1.45,
+            roughness: 0.32,
+            metalness: 0.06,
+            side: THREE.DoubleSide,
+          })
+        : new THREE.MeshStandardMaterial({
+            map: this.customOverrides.mud ?? this.sharedTextures.mud,
+            bumpMap: this.sharedTextures.mudBump,
+            bumpScale: 0.045,
+            color: new THREE.Color(0x5c4a3a),
+            roughness: 0.1,
+            metalness: 0.16,
+            side: THREE.DoubleSide,
+          });
+
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(crater.x, crater.poolY, crater.z);
+      mesh.name = `${bucket.biome.shortName}_${isVolcano ? "LavaCrater" : "MudCrater"}_${idx}`;
       mesh.receiveShadow = true;
       bucket.group.add(mesh);
       bucket.drawnWaterMeshes.push(mesh);
@@ -1997,6 +2050,7 @@ export class ForestSceneEngine {
         const z = zc.z + (rng() - 0.5) * halfLimit * 2;
 
         if (this.evaluator.isObjectRemoved("tree", x, z)) continue;
+        if (this.evaluator.isInsideLandformCrater(x, z, 1.5)) continue;
         if (zone.gx === 0 && zone.gz === 0 && Math.hypot(x, z) < 5.2) continue;
         if (this.evaluator.isInRiver(x, z, 1.6)) continue;
         if (this.evaluator.isInDrawnWater(x, z, 1.5)) continue;
@@ -2113,6 +2167,7 @@ export class ForestSceneEngine {
           const z = zc.z + (rng() - 0.5) * (halfLimit - 1.0) * 2;
 
           if (this.evaluator.isObjectRemoved("tree", x, z)) continue;
+          if (this.evaluator.isInsideLandformCrater(x, z, 1.4)) continue;
           const localBiome = this.evaluator.getDominantBiomeAt(x, z);
           if (!localBiome.hasCacti || rng() > localBiome.cactusDensity) {
             continue;
@@ -2710,6 +2765,8 @@ export class ForestSceneEngine {
           ? this.state.waterBrushRadius
           : this.state.brushMode === "objects"
           ? this.state.objectBrushRadius
+          : this.state.brushMode === "landform"
+          ? this.state.landformBrushRadius
           : this.state.brushMode === "sculpt"
           ? this.state.sculptRadius
           : this.state.biomeBrushRadius;
@@ -2737,6 +2794,7 @@ export class ForestSceneEngine {
       mode === "biome" ||
       mode === "water" ||
       mode === "objects" ||
+      mode === "landform" ||
       mode === "sculpt"
     ) {
       const r =
@@ -2744,12 +2802,21 @@ export class ForestSceneEngine {
           ? this.state.waterBrushRadius
           : mode === "objects"
           ? this.state.objectBrushRadius
+          : mode === "landform"
+          ? this.state.landformBrushRadius
           : mode === "sculpt"
           ? this.state.sculptRadius
           : this.state.biomeBrushRadius;
       const last =
         this.activeStrokeCircles[this.activeStrokeCircles.length - 1];
-      const spacingScale = mode === "objects" ? 0.72 : mode === "sculpt" ? 0.3 : 0.36;
+      const spacingScale =
+        mode === "objects"
+          ? 0.72
+          : mode === "landform"
+          ? 0.42
+          : mode === "sculpt"
+          ? 0.3
+          : 0.36;
       const minSpacing = Math.max(0.65, r * spacingScale);
       if (!last || Math.hypot(wx - last.x, wz - last.z) >= minSpacing) {
         this.activeStrokeCircles.push({ x: wx, z: wz, radius: r });
@@ -2788,6 +2855,8 @@ export class ForestSceneEngine {
           this.state.objectBrushTarget,
           circles
         );
+      } else if (mode === "landform" && circles.length > 0) {
+        this.callbacks.onCommitLandform?.(circles);
       } else if (mode === "sculpt" && circles.length > 0) {
         this.callbacks.onCommitSculptStroke?.(
           this.state.sculptOp,

@@ -11,6 +11,8 @@ import {
   BiomePreset,
   BrushCircle,
   BrushPoint,
+  LandformFeature,
+  LandformKind,
   ObjectBrushTarget,
   PuddleSite,
   SurfacePaintKind,
@@ -257,6 +259,42 @@ export function smoothPolyline(
   return resampled;
 }
 
+export interface LandformCraterPool {
+  x: number;
+  z: number;
+  craterR: number;
+  poolR: number;
+  poolY: number;
+  rimY: number;
+  kind: "volcano" | "mud_volcano";
+  dominantBiome: BiomeId;
+  fillLevel: number;
+}
+
+export interface EvaluatedLandform {
+  id: string;
+  kind: LandformKind;
+  height: number;
+  craterDepth: number;
+  roughness: number;
+  fillLevel: number;
+  circles: BrushCircle[];
+  craterCenters: Array<{ x: number; z: number; radius: number }>;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export interface LandformVisualSample {
+  mountainW: number;
+  mountainElevNorm: number;
+  volcanoW: number;
+  volcanoInner: number;
+  mudVolcanoW: number;
+  mudVolcanoInner: number;
+}
+
 export class TerrainEvaluator {
   public readonly state: WorldState;
   public readonly activeZones: ZoneConfig[];
@@ -265,6 +303,8 @@ export class TerrainEvaluator {
   public readonly manualPaths: EvaluatedManualPath[];
   public readonly evaluatedRivers: EvaluatedRiver[];
   public readonly drawnWaters: EvaluatedDrawnWater[];
+  public readonly evaluatedLandforms: EvaluatedLandform[];
+  public readonly landformCraters: LandformCraterPool[];
   public readonly puddleSites: PuddleSite[];
   public readonly pathDefs: PathDefinition[];
   public readonly zonePaths: EvaluatedZonePath[];
@@ -287,6 +327,8 @@ export class TerrainEvaluator {
     this.biomeRegions = this.buildBiomeRegions();
     this.manualPaths = this.buildManualPaths();
     this.buildSculptGrid();
+    this.evaluatedLandforms = this.buildEvaluatedLandforms();
+    this.landformCraters = this.buildLandformCraters();
     this.drawnWaters = this.buildDrawnWaters();
     this.evaluatedRivers = this.buildAllRivers();
     this.puddleSites = this.computeMudPuddleSites();
@@ -817,8 +859,271 @@ export class TerrainEvaluator {
     return d0 + (d1 - d0) * tz;
   }
 
+  private buildEvaluatedLandforms(): EvaluatedLandform[] {
+    const raw: LandformFeature[] = this.state.landformFeatures ?? [];
+    const out: EvaluatedLandform[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      const f = raw[i];
+      if (!f.circles || f.circles.length === 0) continue;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      const craterCenters: Array<{ x: number; z: number; radius: number }> = [];
+
+      for (let cIdx = 0; cIdx < f.circles.length; cIdx++) {
+        const c = f.circles[cIdx];
+        const r = Math.max(2.0, c.radius);
+        if (c.x - r < minX) minX = c.x - r;
+        if (c.x + r > maxX) maxX = c.x + r;
+        if (c.z - r < minZ) minZ = c.z - r;
+        if (c.z + r > maxZ) maxZ = c.z + r;
+
+        if (f.kind === "volcano" || f.kind === "mud_volcano") {
+          let tooClose = false;
+          for (let k = 0; k < craterCenters.length; k++) {
+            const cc = craterCenters[k];
+            if (
+              Math.hypot(c.x - cc.x, c.z - cc.z) <
+              Math.min(r, cc.radius) * 1.15
+            ) {
+              tooClose = true;
+              break;
+            }
+          }
+          if (!tooClose) {
+            craterCenters.push({ x: c.x, z: c.z, radius: r });
+          }
+        }
+      }
+
+      out.push({
+        id: f.id,
+        kind: f.kind,
+        height: Math.max(2.0, Math.min(36.0, f.height)),
+        craterDepth: Math.max(0, Math.min(1, f.craterDepth)),
+        roughness: Math.max(0, Math.min(1, f.roughness)),
+        fillLevel: Math.max(0, Math.min(1, f.fillLevel)),
+        circles: f.circles,
+        craterCenters,
+        minX,
+        maxX,
+        minZ,
+        maxZ,
+      });
+    }
+    return out;
+  }
+
+  private evalSingleLandform(
+    f: EvaluatedLandform,
+    fIdx: number,
+    x: number,
+    z: number
+  ): { deltaH: number; normDist: number; craterNorm: number } | null {
+    if (x < f.minX || x > f.maxX || z < f.minZ || z > f.maxZ) return null;
+
+    let minNormD = Infinity;
+    for (let cIdx = 0; cIdx < f.circles.length; cIdx++) {
+      const c = f.circles[cIdx];
+      const r = Math.max(2.0, c.radius);
+      const dx = x - c.x;
+      const dz = z - c.z;
+      if (Math.abs(dx) >= r || Math.abs(dz) >= r) continue;
+      const d = Math.hypot(dx, dz) / r;
+      if (d < minNormD) minNormD = d;
+    }
+    if (minNormD >= 1.0) return null;
+
+    const u = minNormD;
+    const seed = this.state.seed;
+
+    if (f.kind === "mountain") {
+      const apron = Math.pow(1.0 - smoothstep(u), 1.35);
+      const spire = Math.pow(Math.max(0, 1.0 - u * 1.12), 2.15);
+      const ridge = ridgedFbm2D(
+        x * 0.14,
+        z * 0.14,
+        seed + 881 + fIdx * 53,
+        3
+      );
+      const detail =
+        fbm2D(x * 0.28, z * 0.28, seed + 911 + fIdx * 31, 2) * 0.14;
+      const crag = 0.72 + (ridge * 0.56 + detail) * f.roughness;
+      const deltaH = f.height * (apron * 0.72 + spire * 0.44) * Math.max(0.25, crag);
+      return { deltaH, normDist: u, craterNorm: 1.0 };
+    }
+
+    const rimU = f.kind === "volcano" ? 0.27 : 0.34;
+    let craterNorm = 1.0;
+    for (let k = 0; k < f.craterCenters.length; k++) {
+      const cc = f.craterCenters[k];
+      const cr = cc.radius * rimU;
+      const dc = Math.hypot(x - cc.x, z - cc.z) / Math.max(0.8, cr);
+      if (dc < craterNorm) craterNorm = dc;
+    }
+
+    const outerU = Math.max(0, Math.min(1, (u - rimU) / (1.0 - rimU)));
+    if (f.kind === "volcano") {
+      const cone = Math.pow(1.0 - smoothstep(outerU), 1.25);
+      const ribs =
+        (ridgedFbm2D(x * 0.16, z * 0.16, seed + 1201 + fIdx * 41, 3) - 0.38) *
+        0.24 *
+        f.roughness;
+      const rimWave =
+        fbm2D(x * 0.22, z * 0.22, seed + 1249 + fIdx * 17, 2) *
+        0.08 *
+        f.roughness;
+      let deltaH = f.height * Math.max(0, cone * (1.0 + ribs + rimWave));
+      if (craterNorm < 1.0) {
+        const bowl = Math.pow(1.0 - smoothstep(craterNorm), 1.45);
+        deltaH -= bowl * f.height * (0.18 + f.craterDepth * 0.56);
+      }
+      return { deltaH, normDist: u, craterNorm };
+    }
+
+    // mud_volcano: broad terraced clay shield with shallower bubbling caldera
+    const dome = Math.pow(1.0 - smoothstep(outerU), 0.85);
+    const waveWarp =
+      fbm2D(x * 0.2, z * 0.2, seed + 1409 + fIdx * 29, 2) * 2.2;
+    const rings =
+      Math.sin(u * Math.PI * 6.0 + waveWarp) * 0.065 * f.roughness * (1.0 - u);
+    const hScale = f.height * 0.6;
+    let deltaH = hScale * Math.max(0, dome + rings * dome);
+    if (craterNorm < 1.0) {
+      const bowl = Math.pow(1.0 - smoothstep(craterNorm), 1.25);
+      deltaH -= bowl * hScale * (0.16 + f.craterDepth * 0.46);
+    }
+    return { deltaH, normDist: u, craterNorm };
+  }
+
+  public getLandformHeightDelta(x: number, z: number): number {
+    const list = this.evaluatedLandforms;
+    if (!list || list.length === 0) return 0;
+    let maxH = -Infinity;
+    let hasHit = false;
+    for (let i = 0; i < list.length; i++) {
+      const res = this.evalSingleLandform(list[i], i, x, z);
+      if (!res) continue;
+      if (!hasHit || res.deltaH > maxH) {
+        maxH = res.deltaH;
+        hasHit = true;
+      }
+    }
+    return hasHit ? maxH : 0;
+  }
+
+  private buildLandformCraters(): LandformCraterPool[] {
+    const out: LandformCraterPool[] = [];
+    for (let i = 0; i < this.evaluatedLandforms.length; i++) {
+      const f = this.evaluatedLandforms[i];
+      if (f.kind === "mountain") continue;
+      const rimU = f.kind === "volcano" ? 0.27 : 0.34;
+      for (let k = 0; k < f.craterCenters.length; k++) {
+        const cc = f.craterCenters[k];
+        const craterR = cc.radius * rimU;
+        const baseCenterH =
+          this.computeRawBaseTerrainHeight(cc.x, cc.z) +
+          this.getSculptDelta(cc.x, cc.z);
+        const floorY = baseCenterH + this.getLandformHeightDelta(cc.x, cc.z);
+        let rimSum = 0;
+        const samples = 8;
+        for (let s = 0; s < samples; s++) {
+          const ang = (s / samples) * Math.PI * 2;
+          const rx = cc.x + Math.cos(ang) * craterR;
+          const rz = cc.z + Math.sin(ang) * craterR;
+          rimSum +=
+            this.computeRawBaseTerrainHeight(rx, rz) +
+            this.getSculptDelta(rx, rz) +
+            this.getLandformHeightDelta(rx, rz);
+        }
+        const rimY = rimSum / samples;
+        const depthSpan = Math.max(0.4, rimY - floorY);
+        const poolY = Math.min(
+          rimY - 0.16,
+          floorY + depthSpan * (0.14 + f.fillLevel * 0.72)
+        );
+        const poolR =
+          craterR * Math.sqrt(Math.max(0.32, f.fillLevel)) * 0.9;
+        out.push({
+          x: cc.x,
+          z: cc.z,
+          craterR,
+          poolR,
+          poolY,
+          rimY,
+          kind: f.kind,
+          dominantBiome: this.getDominantBiomeAt(cc.x, cc.z).id,
+          fillLevel: f.fillLevel,
+        });
+      }
+    }
+    return out;
+  }
+
+  public getLandformVisualAt(
+    x: number,
+    z: number
+  ): LandformVisualSample | null {
+    const list = this.evaluatedLandforms;
+    if (!list || list.length === 0) return null;
+    let mountainW = 0;
+    let mountainElevNorm = 0;
+    let volcanoW = 0;
+    let volcanoInner = 0;
+    let mudVolcanoW = 0;
+    let mudVolcanoInner = 0;
+
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      const res = this.evalSingleLandform(f, i, x, z);
+      if (!res) continue;
+      const edgeMask = 1.0 - smoothstep(Math.max(0, (res.normDist - 0.12) / 0.88));
+      if (f.kind === "mountain") {
+        if (edgeMask > mountainW) mountainW = edgeMask;
+        const eNorm = Math.max(0, Math.min(1.25, res.deltaH / Math.max(4, f.height)));
+        if (eNorm > mountainElevNorm) mountainElevNorm = eNorm;
+      } else if (f.kind === "volcano") {
+        if (edgeMask > volcanoW) volcanoW = edgeMask;
+        const inner = res.craterNorm < 1.12 ? 1.0 - smoothstep(res.craterNorm / 1.12) : 0;
+        if (inner > volcanoInner) volcanoInner = inner;
+      } else {
+        if (edgeMask > mudVolcanoW) mudVolcanoW = edgeMask;
+        const inner = res.craterNorm < 1.12 ? 1.0 - smoothstep(res.craterNorm / 1.12) : 0;
+        if (inner > mudVolcanoInner) mudVolcanoInner = inner;
+      }
+    }
+
+    if (mountainW <= 0.005 && volcanoW <= 0.005 && mudVolcanoW <= 0.005) {
+      return null;
+    }
+    return {
+      mountainW,
+      mountainElevNorm,
+      volcanoW,
+      volcanoInner,
+      mudVolcanoW,
+      mudVolcanoInner,
+    };
+  }
+
+  public isInsideLandformCrater(x: number, z: number, pad = 1.2): boolean {
+    for (let i = 0; i < this.landformCraters.length; i++) {
+      const c = this.landformCraters[i];
+      const r = c.craterR + pad;
+      const dx = x - c.x;
+      const dz = z - c.z;
+      if (dx * dx + dz * dz < r * r) return true;
+    }
+    return false;
+  }
+
   public getBaseTerrainHeight(x: number, z: number): number {
-    return this.computeRawBaseTerrainHeight(x, z) + this.getSculptDelta(x, z);
+    return (
+      this.computeRawBaseTerrainHeight(x, z) +
+      this.getSculptDelta(x, z) +
+      this.getLandformHeightDelta(x, z)
+    );
   }
 
   public isObjectRemoved(

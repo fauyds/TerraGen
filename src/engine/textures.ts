@@ -1215,6 +1215,15 @@ export function createZoneTerrainTexture(
   const pathCol = new THREE.Color();
   const mudCol = new THREE.Color();
   const strataCol = new THREE.Color();
+  const mtnRock = new THREE.Color(0x6e7378);
+  const mtnSlate = new THREE.Color(0x4b5158);
+  const mtnSnow = new THREE.Color(0xf0f6fc);
+  const volcAsh = new THREE.Color(0x2d2729);
+  const volcScoria = new THREE.Color(0x4f3830);
+  const volcEmber = new THREE.Color(0xd94b1e);
+  const mudApron = new THREE.Color(0x827565);
+  const mudWetRim = new THREE.Color(0x3f3125);
+  const landformCol = new THREE.Color();
   const scratch = new THREE.Color();
 
   for (let py = 0; py < size; py++) {
@@ -1356,6 +1365,47 @@ export function createZoneTerrainTexture(
         tmp.r = Math.min(1, Math.max(0, tmp.r + bladeShift * 0.85));
         tmp.g = Math.min(1, Math.max(0, tmp.g + bladeShift));
         tmp.b = Math.min(1, Math.max(0, tmp.b + bladeShift * 0.72));
+      }
+
+      // Drawn Landforms shading (Mountains, Mud Volcanoes, Volcanoes)
+      const lf = evaluator.getLandformVisualAt(worldX, worldZ);
+      if (lf) {
+        if (lf.mountainW > 0.005) {
+          const rockMix = Math.min(
+            1,
+            Math.max(
+              0,
+              (lf.mountainElevNorm - 0.16 + (macroPatch - 0.5) * 0.18) * 1.9
+            )
+          );
+          if (rockMix > 0.01) {
+            landformCol.copy(mtnSlate).lerp(mtnRock, microPatch * 0.8 + 0.1);
+            tmp.lerp(landformCol, rockMix * lf.mountainW * 0.92);
+          }
+          const snowMix = Math.min(
+            1,
+            Math.max(
+              0,
+              (lf.mountainElevNorm - 0.62 + (macroPatch - 0.5) * 0.16) * 2.8
+            )
+          );
+          if (snowMix > 0.01) {
+            tmp.lerp(mtnSnow, smoothstep(snowMix) * lf.mountainW * 0.94);
+          }
+        }
+        if (lf.mudVolcanoW > 0.005) {
+          landformCol.copy(mudApron).lerp(mudWetRim, lf.mudVolcanoInner * 0.85 + microPatch * 0.18);
+          const mBlend = Math.min(0.95, Math.pow(lf.mudVolcanoW, 0.72) * 0.95);
+          tmp.lerp(landformCol, mBlend);
+        }
+        if (lf.volcanoW > 0.005) {
+          landformCol.copy(volcAsh).lerp(volcScoria, macroPatch * 0.55 + lf.volcanoInner * 0.35);
+          if (lf.volcanoInner > 0.25) {
+            landformCol.lerp(volcEmber, Math.pow(lf.volcanoInner, 2.2) * 0.75);
+          }
+          const vBlend = Math.min(0.96, Math.pow(lf.volcanoW, 0.68) * 0.96);
+          tmp.lerp(landformCol, vBlend);
+        }
       }
 
       // Winding footpaths (with per-zone suppression)

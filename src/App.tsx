@@ -533,6 +533,37 @@ function SylvanWorldApp({
           return next;
         });
       },
+      onCommitLandform: (circles: BrushCircle[]) => {
+        setWorldState((prev) => {
+          const kind = prev.landformKind;
+          const next: WorldState = {
+            ...prev,
+            landformFeatures: [
+              ...prev.landformFeatures,
+              {
+                id: `landform_${Date.now()}_${prev.landformFeatures.length}`,
+                kind,
+                height: prev.landformHeight,
+                craterDepth: prev.landformCraterDepth,
+                roughness: prev.landformRoughness,
+                fillLevel: prev.landformFillLevel,
+                circles,
+              },
+            ],
+          };
+          engine.updateState(next, { rebuildWorld: true });
+          const label =
+            kind === "volcano"
+              ? "volcano"
+              : kind === "mud_volcano"
+              ? "mud volcano"
+              : "mountain";
+          showToast(
+            `Generated ${label}${circles.length > 1 ? " range" : ""}`
+          );
+          return next;
+        });
+      },
     });
     engineRef.current = engine;
 
@@ -805,6 +836,28 @@ function SylvanWorldApp({
       const next = { ...prev, sculptStrokes: [] };
       scheduleEngineUpdate(next, { rebuildWorld: true }, 0);
       showToast("Reset terrain sculpting strokes");
+      return next;
+    });
+  }, [scheduleEngineUpdate, showToast]);
+
+  const handleUndoLandform = useCallback(() => {
+    setWorldState((prev) => {
+      if (prev.landformFeatures.length === 0) return prev;
+      const next = {
+        ...prev,
+        landformFeatures: prev.landformFeatures.slice(0, -1),
+      };
+      scheduleEngineUpdate(next, { rebuildWorld: true }, 0);
+      return next;
+    });
+  }, [scheduleEngineUpdate]);
+
+  const handleClearLandforms = useCallback(() => {
+    setWorldState((prev) => {
+      if (prev.landformFeatures.length === 0) return prev;
+      const next = { ...prev, landformFeatures: [] };
+      scheduleEngineUpdate(next, { rebuildWorld: true }, 0);
+      showToast("Cleared drawn mountains & volcanoes");
       return next;
     });
   }, [scheduleEngineUpdate, showToast]);
@@ -1591,6 +1644,8 @@ function SylvanWorldApp({
         onClearDrawnWaters={handleClearDrawnWaters}
         onUndoObjectBrush={handleUndoObjectBrush}
         onResetObjectBrush={handleResetObjectBrush}
+        onUndoLandform={handleUndoLandform}
+        onClearLandforms={handleClearLandforms}
         onUndoSculptStroke={handleUndoSculptStroke}
         onResetSculptStrokes={handleResetSculptStrokes}
         onSaveProject={handleSaveProject}

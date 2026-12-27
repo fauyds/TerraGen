@@ -301,16 +301,31 @@ export async function exportSceneFBX(
     if (typeof canvas.toBlob !== "function") return null;
 
     const pngBytes = await canvasToUint8Array(canvas);
-    const fileName = `${baseName}.png`;
+    if (
+      pngBytes.length < 8 ||
+      pngBytes[0] !== 0x89 ||
+      pngBytes[1] !== 0x50 ||
+      pngBytes[2] !== 0x4e ||
+      pngBytes[3] !== 0x47
+    ) {
+      return null;
+    }
     const vidId = idCounter++;
     const texId = idCounter++;
+    const cleanBase =
+      baseName
+        .replace(/[^\w.-]+/g, "_")
+        .replace(/^_+|_+$/g, "")
+        .slice(0, 80) || "texture";
+    const uniqueBase = `${cleanBase}_${texId}`;
+    const fileName = `${uniqueBase}.png`;
     vidCount++;
     texCount++;
 
     objectNodes.push(
       node(
         "Video",
-        [propL(vidId), propS(`${baseName}\x00\x01Video`), propS("Clip")],
+        [propL(vidId), propS(`${uniqueBase}\x00\x01Video`), propS("Clip")],
         [
           node("Type", [propS("Clip")]),
           node("Properties70", [], [
@@ -327,15 +342,17 @@ export async function exportSceneFBX(
     objectNodes.push(
       node(
         "Texture",
-        [propL(texId), propS(`${baseName}\x00\x01Texture`), propS("")],
+        [propL(texId), propS(`${uniqueBase}\x00\x01Texture`), propS("")],
         [
           node("Type", [propS("TextureVideoClip")]),
           node("Version", [propI(202)]),
-          node("TextureName", [propS(`${baseName}\x00\x01Texture`)]),
+          node("TextureName", [propS(`${uniqueBase}\x00\x01Texture`)]),
           node("Properties70", [], [
+            p70("CurrentTextureBlendMode", "enum", "", "", propI(0)),
+            p70("UVSet", "KString", "", "", propS("UVMap")),
             p70("UseMaterial", "bool", "", "", propI(1)),
           ]),
-          node("Media", [propS(`${baseName}\x00\x01Video`)]),
+          node("Media", [propS(`${uniqueBase}\x00\x01Video`)]),
           node("FileName", [propS(fileName)]),
           node("RelativeFilename", [propS(fileName)]),
           node("ModelUVTranslation", [propD(0), propD(0)]),
@@ -362,41 +379,56 @@ export async function exportSceneFBX(
     const uvAttr = geo.attributes.uv;
     const idxAttr = geo.index;
 
+    const safeFloat = (v: number): number => (Number.isFinite(v) ? v : 0);
     const vertCount = posAttr.count;
     const verts = new Float64Array(vertCount * 3);
     const normals = new Float64Array(vertCount * 3);
     const uvs = new Float64Array(vertCount * 2);
 
     for (let i = 0; i < vertCount; i++) {
-      verts[i * 3] = posAttr.getX(i);
-      verts[i * 3 + 1] = posAttr.getY(i);
-      verts[i * 3 + 2] = posAttr.getZ(i);
-      normals[i * 3] = normAttr.getX(i);
-      normals[i * 3 + 1] = normAttr.getY(i);
-      normals[i * 3 + 2] = normAttr.getZ(i);
+      verts[i * 3] = safeFloat(posAttr.getX(i));
+      verts[i * 3 + 1] = safeFloat(posAttr.getY(i));
+      verts[i * 3 + 2] = safeFloat(posAttr.getZ(i));
+      normals[i * 3] = safeFloat(normAttr.getX(i));
+      normals[i * 3 + 1] = safeFloat(normAttr.getY(i));
+      normals[i * 3 + 2] = safeFloat(normAttr.getZ(i));
       if (uvAttr) {
-        uvs[i * 2] = uvAttr.getX(i);
-        uvs[i * 2 + 1] = uvAttr.getY(i);
+        uvs[i * 2] = safeFloat(uvAttr.getX(i));
+        uvs[i * 2 + 1] = safeFloat(uvAttr.getY(i));
       }
     }
 
-    const triIndexCount = idxAttr
-      ? Math.floor(idxAttr.count / 3) * 3
-      : Math.floor(vertCount / 3) * 3;
-    const polyVertIndices = new Int32Array(triIndexCount);
-    const uvIndices = new Int32Array(triIndexCount);
+    const rawTriCount = idxAttr
+      ? Math.floor(idxAttr.count / 3)
+      : Math.floor(vertCount / 3);
+    const polyVertList: number[] = [];
+    const uvIndexList: number[] = [];
 
-    for (let i = 0; i < triIndexCount; i += 3) {
-      const i0 = idxAttr ? idxAttr.getX(i) : i;
-      const i1 = idxAttr ? idxAttr.getX(i + 1) : i + 1;
-      const i2 = idxAttr ? idxAttr.getX(i + 2) : i + 2;
-      polyVertIndices[i] = i0;
-      polyVertIndices[i + 1] = i1;
-      polyVertIndices[i + 2] = -(i2 + 1);
-      uvIndices[i] = i0;
-      uvIndices[i + 1] = i1;
-      uvIndices[i + 2] = i2;
+    for (let t = 0; t < rawTriCount; t++) {
+      const base = t * 3;
+      const i0 = idxAttr ? idxAttr.getX(base) : base;
+      const i1 = idxAttr ? idxAttr.getX(base + 1) : base + 1;
+      const i2 = idxAttr ? idxAttr.getX(base + 2) : base + 2;
+      if (
+        i0 < 0 ||
+        i1 < 0 ||
+        i2 < 0 ||
+        i0 >= vertCount ||
+        i1 >= vertCount ||
+        i2 >= vertCount ||
+        i0 === i1 ||
+        i1 === i2 ||
+        i0 === i2
+      ) {
+        continue;
+      }
+      polyVertList.push(i0, i1, -(i2 + 1));
+      uvIndexList.push(i0, i1, i2);
     }
+
+    if (polyVertList.length < 3) return;
+    const polyVertIndices = Int32Array.from(polyVertList);
+    const uvIndices = Int32Array.from(uvIndexList);
 
     const geoId = idCounter++;
     const modelId = idCounter++;
@@ -406,10 +438,14 @@ export async function exportSceneFBX(
     meshModelCount++;
     matCount++;
 
-    const safeName = mesh.name || `Mesh_${meshModelCount}`;
+    const safeName = (mesh.name || `Mesh_${meshModelCount}`)
+      .replace(/[^\w .()-]+/g, "_")
+      .slice(0, 120);
     const stdMat = mesh.material as THREE.MeshStandardMaterial;
     const c = stdMat?.color ?? new THREE.Color(0xd9d9d9);
     const e = stdMat?.emissive ?? new THREE.Color(0x000000);
+    const clamp01 = (v: number): number =>
+      Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
 
     objectNodes.push(
       node(
@@ -516,18 +552,18 @@ export async function exportSceneFBX(
               "Color",
               "",
               "A",
-              propD(c.r),
-              propD(c.g),
-              propD(c.b)
+              propD(clamp01(c.r)),
+              propD(clamp01(c.g)),
+              propD(clamp01(c.b))
             ),
             p70(
               "EmissiveColor",
               "Color",
               "",
               "A",
-              propD(e.r),
-              propD(e.g),
-              propD(e.b)
+              propD(clamp01(e.r)),
+              propD(clamp01(e.g)),
+              propD(clamp01(e.b))
             ),
             p70(
               "SpecularColor",
@@ -587,7 +623,9 @@ export async function exportSceneFBX(
     if (child instanceof THREE.Group) {
       const grpId = idCounter++;
       modelCount++;
-      const grpName = child.name || `Biome_Group_${modelCount}`;
+      const grpName = (child.name || `Biome_Group_${modelCount}`)
+        .replace(/[^\w .()-]+/g, "_")
+        .slice(0, 120);
       objectNodes.push(
         node(
           "Model",
@@ -646,10 +684,22 @@ export async function exportSceneFBX(
       propI(1 + geoCount + modelCount + matCount + texCount + vidCount),
     ]),
     node("ObjectType", [propS("GlobalSettings")], [node("Count", [propI(1)])]),
-    node("ObjectType", [propS("Geometry")], [node("Count", [propI(geoCount)])]),
-    node("ObjectType", [propS("Model")], [node("Count", [propI(modelCount)])]),
-    node("ObjectType", [propS("Material")], [node("Count", [propI(matCount)])]),
   ];
+  if (geoCount > 0) {
+    defChildren.push(
+      node("ObjectType", [propS("Geometry")], [node("Count", [propI(geoCount)])])
+    );
+  }
+  if (modelCount > 0) {
+    defChildren.push(
+      node("ObjectType", [propS("Model")], [node("Count", [propI(modelCount)])])
+    );
+  }
+  if (matCount > 0) {
+    defChildren.push(
+      node("ObjectType", [propS("Material")], [node("Count", [propI(matCount)])])
+    );
+  }
   if (texCount > 0) {
     defChildren.push(
       node("ObjectType", [propS("Texture")], [node("Count", [propI(texCount)])])
@@ -661,12 +711,114 @@ export async function exportSceneFBX(
     );
   }
 
+  // Fixed CreationTime / FileId / FOOT_ID triple matching Blender's io_scene_fbx/encode_bin.py
+  // so strict Autodesk FBX SDK importers (Unity) pass header/footer integrity checks.
+  const creationTimeStr = "1970-01-01 10:00:00:000";
+  const fileIdBytes = new Uint8Array([
+    0x28, 0xb3, 0x2a, 0xeb, 0xb6, 0x24, 0xcc, 0xc2, 0xbf, 0xc8, 0xb0, 0x2a,
+    0xa9, 0x2b, 0xfc, 0xf1,
+  ]);
+
   const rootNodes: FbxNode[] = [
     node("FBXHeaderExtension", [], [
       node("FBXHeaderVersion", [propI(1003)]),
       node("FBXVersion", [propI(7400)]),
+      node("EncryptionType", [propI(0)]),
+      node("CreationTimeStamp", [], [
+        node("Version", [propI(1000)]),
+        node("Year", [propI(1970)]),
+        node("Month", [propI(1)]),
+        node("Day", [propI(1)]),
+        node("Hour", [propI(10)]),
+        node("Minute", [propI(0)]),
+        node("Second", [propI(0)]),
+        node("Millisecond", [propI(0)]),
+      ]),
       node("Creator", [propS("TerraGen 3D")]),
+      node("OtherFlags", [], [node("TCDefinition", [propI(127)])]),
+      node(
+        "SceneInfo",
+        [propS("GlobalInfo\x00\x01SceneInfo"), propS("UserData")],
+        [
+          node("Type", [propS("UserData")]),
+          node("Version", [propI(100)]),
+          node("MetaData", [], [
+            node("Version", [propI(100)]),
+            node("Title", [propS("")]),
+            node("Subject", [propS("")]),
+            node("Author", [propS("")]),
+            node("Keywords", [propS("")]),
+            node("Revision", [propS("")]),
+            node("Comment", [propS("")]),
+          ]),
+          node("Properties70", [], [
+            p70(
+              "DocumentUrl",
+              "KString",
+              "Url",
+              "",
+              propS(`terragen_${payload.seed}.fbx`)
+            ),
+            p70(
+              "SrcDocumentUrl",
+              "KString",
+              "Url",
+              "",
+              propS(`terragen_${payload.seed}.fbx`)
+            ),
+            p70("Original", "Compound", "", ""),
+            p70(
+              "Original|ApplicationVendor",
+              "KString",
+              "",
+              "",
+              propS("TerraGen 3D")
+            ),
+            p70(
+              "Original|ApplicationName",
+              "KString",
+              "",
+              "",
+              propS("TerraGen 3D")
+            ),
+            p70("Original|ApplicationVersion", "KString", "", "", propS("1.0")),
+            p70(
+              "Original|DateTime_GMT",
+              "DateTime",
+              "",
+              "",
+              propS("01/01/1970 00:00:00.000")
+            ),
+            p70("LastSaved", "Compound", "", ""),
+            p70(
+              "LastSaved|ApplicationVendor",
+              "KString",
+              "",
+              "",
+              propS("TerraGen 3D")
+            ),
+            p70(
+              "LastSaved|ApplicationName",
+              "KString",
+              "",
+              "",
+              propS("TerraGen 3D")
+            ),
+            p70("LastSaved|ApplicationVersion", "KString", "", "", propS("1.0")),
+            p70(
+              "LastSaved|DateTime_GMT",
+              "DateTime",
+              "",
+              "",
+              propS("01/01/1970 00:00:00.000")
+            ),
+          ]),
+        ]
+      ),
     ]),
+    node("FileId", [propR(fileIdBytes)]),
+    node("CreationTime", [propS(creationTimeStr)]),
+    node("Creator", [propS("TerraGen 3D")]),
     node("GlobalSettings", [], [
       node("Version", [propI(1000)]),
       node("Properties70", [], [
@@ -680,11 +832,21 @@ export async function exportSceneFBX(
         p70("OriginalUpAxisSign", "int", "Integer", "", propI(1)),
         p70("UnitScaleFactor", "double", "Number", "", propD(100.0)),
         p70("OriginalUnitScaleFactor", "double", "Number", "", propD(100.0)),
+        p70(
+          "AmbientColor",
+          "ColorRGB",
+          "Color",
+          "",
+          propD(0),
+          propD(0),
+          propD(0)
+        ),
+        p70("DefaultCamera", "KString", "", "", propS("Producer Perspective")),
       ]),
     ]),
     node("Documents", [], [
       node("Count", [propI(1)]),
-      node("Document", [propL(1000), propS(""), propS("Scene")], [
+      node("Document", [propL(1000), propS("Scene"), propS("Scene")], [
         node("Properties70", [], [
           p70("SourceObject", "object", "", ""),
           p70("ActiveAnimStackName", "KString", "", "", propS("")),
@@ -696,6 +858,7 @@ export async function exportSceneFBX(
     node("Definitions", [], defChildren),
     node("Objects", [], objectNodes),
     node("Connections", [], connNodes),
+    node("Takes", [], [node("Current", [propS("")])]),
   ];
 
   function calcPropSize(p: FbxProp): number {
@@ -733,8 +896,12 @@ export async function exportSceneFBX(
 
   const headerSize = 27;
   const afterFooterId = headerSize + bodySize + 13 + 16;
-  const padLen = (16 - (afterFooterId % 16)) % 16;
+  const padLen = 16 - (afterFooterId % 16);
   const totalSize = afterFooterId + padLen + 4 + 4 + 120 + 16;
+  if (totalSize > 0xffffffff) {
+    disposeExportGroup(expGroup);
+    throw new Error("Scene exceeds FBX 7.4 4GB limit; try exporting as .GLB");
+  }
 
   const buf = new ArrayBuffer(totalSize);
   const u8 = new Uint8Array(buf);

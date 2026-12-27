@@ -26,6 +26,7 @@ export type TerrainBrushMode =
   | "river"
   | "water"
   | "objects"
+  | "landform"
   | "sculpt";
 
 export type SurfacePaintKind = "water" | "ice" | "mud";
@@ -108,6 +109,18 @@ export interface RemovedObjectMask {
   x: number;
   z: number;
   radius: number;
+}
+
+export type LandformKind = "mountain" | "mud_volcano" | "volcano";
+
+export interface LandformFeature {
+  id: string;
+  kind: LandformKind;
+  height: number;
+  craterDepth: number;
+  roughness: number;
+  fillLevel: number;
+  circles: BrushCircle[];
 }
 
 export interface SculptStroke {
@@ -273,6 +286,14 @@ export interface WorldState {
   manualTrees: ManualTreeItem[];
   manualStones: ManualStoneItem[];
   removedObjects: RemovedObjectMask[];
+  // Landform Generator Brush (Mountains, Mud Volcanoes, Volcanoes)
+  landformKind: LandformKind;
+  landformBrushRadius: number;
+  landformHeight: number;
+  landformCraterDepth: number;
+  landformRoughness: number;
+  landformFillLevel: number;
+  landformFeatures: LandformFeature[];
   // Terrain Height / Smoothness Sculpt Brush
   sculptOp: SculptOp;
   sculptRadius: number;

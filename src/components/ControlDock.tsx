@@ -15,6 +15,7 @@ import {
   Download,
   Droplets,
   Eraser,
+  Flame,
   Focus,
   FolderOpen,
   Globe,
@@ -69,6 +70,7 @@ import {
   DockTabId,
   GraphicsQuality,
   GridPresetId,
+  LandformKind,
   LightingPresetId,
   ObjectBrushAction,
   ObjectBrushTarget,
@@ -171,6 +173,8 @@ interface ControlDockProps {
   onClearDrawnWaters: () => void;
   onUndoObjectBrush: () => void;
   onResetObjectBrush: () => void;
+  onUndoLandform: () => void;
+  onClearLandforms: () => void;
   onUndoSculptStroke: () => void;
   onResetSculptStrokes: () => void;
   onSaveProject: (name: string) => void;
@@ -290,6 +294,8 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   onClearDrawnWaters,
   onUndoObjectBrush,
   onResetObjectBrush,
+  onUndoLandform,
+  onClearLandforms,
   onUndoSculptStroke,
   onResetSculptStrokes,
   onSaveProject,
@@ -712,9 +718,14 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                     icon: <Trees className="w-3 h-3" />,
                   },
                   {
+                    value: "landform",
+                    label: "Landforms",
+                    icon: <Mountain className="w-3 h-3" />,
+                  },
+                  {
                     value: "sculpt",
                     label: "Sculpt",
-                    icon: <Mountain className="w-3 h-3" />,
+                    icon: <SlidersHorizontal className="w-3 h-3" />,
                   },
                 ]}
               />
@@ -771,10 +782,16 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                         icon: <Trees className="w-3.5 h-3.5" />,
                       },
                       {
+                        mode: "landform" as const,
+                        title: "Mountains & Volcanoes",
+                        sub: `${state.landformFeatures.length} generated`,
+                        icon: <Mountain className="w-3.5 h-3.5" />,
+                      },
+                      {
                         mode: "sculpt" as const,
                         title: "Sculpt Landscape",
                         sub: `${state.sculptStrokes.length} strokes`,
-                        icon: <Mountain className="w-3.5 h-3.5" />,
+                        icon: <SlidersHorizontal className="w-3.5 h-3.5" />,
                       },
                     ] as const
                   ).map((item, idx) => (
@@ -792,10 +809,8 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                             ? "rounded-tl-[12px] rounded-tr-[4px] rounded-bl-[4px] rounded-br-[4px]"
                             : idx === 1
                             ? "rounded-tr-[12px] rounded-tl-[4px] rounded-bl-[4px] rounded-br-[4px]"
-                            : idx === 4
-                            ? "rounded-bl-[12px] rounded-tl-[4px] rounded-tr-[4px] rounded-br-[4px]"
-                            : idx === 5
-                            ? "rounded-br-[12px] rounded-tl-[4px] rounded-tr-[4px] rounded-bl-[4px]"
+                            : idx === 6
+                            ? "col-span-2 rounded-b-[12px] rounded-t-[4px]"
                             : "rounded-[4px]"
                           : idx === 0
                           ? "rounded-tl-[12px] rounded-tr-[4px] rounded-bl-[4px] rounded-br-[4px]"
@@ -803,11 +818,9 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                           ? "rounded-tr-[12px] rounded-tl-[4px] rounded-bl-[4px] rounded-br-[4px] sm:rounded-tr-[4px]"
                           : idx === 2
                           ? "rounded-[4px] sm:rounded-tr-[12px] sm:rounded-tl-[4px] sm:rounded-bl-[4px] sm:rounded-br-[4px]"
-                          : idx === 3
-                          ? "rounded-[4px] sm:rounded-bl-[12px] sm:rounded-tl-[4px] sm:rounded-tr-[4px] sm:rounded-br-[4px]"
-                          : idx === 4
-                          ? "rounded-bl-[12px] rounded-tl-[4px] rounded-tr-[4px] rounded-br-[4px] sm:rounded-bl-[4px]"
-                          : "rounded-br-[12px] rounded-tl-[4px] rounded-tr-[4px] rounded-bl-[4px]"
+                          : idx === 6
+                          ? "col-span-2 sm:col-span-3 rounded-b-[12px] rounded-t-[4px]"
+                          : "rounded-[4px]"
                       } p-2 text-left flex flex-col gap-0.5 cursor-pointer hover:opacity-90`}
                     >
                       <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold truncate">
@@ -1836,6 +1849,166 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                     >
                       <RotateCcw className="w-3 h-3" />
                       <span>Reset</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {state.brushMode === "landform" && (
+              <div className={twoColGrid}>
+                <div
+                  style={{ backgroundColor: colors.cardSurface }}
+                  className={`${cardBottomLeft("md:col-span-8")} p-3.5 flex flex-col gap-2.5`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <SegmentedSelector<LandformKind>
+                      ariaLabel="Landform generator type"
+                      insideCard
+                      compact
+                      fullWidth
+                      value={state.landformKind}
+                      onChange={(landformKind) =>
+                        onUpdateState({ landformKind })
+                      }
+                      options={[
+                        {
+                          value: "mountain",
+                          label: "Mountain",
+                          icon: <Mountain className="w-3 h-3" />,
+                        },
+                        {
+                          value: "mud_volcano",
+                          label: "Mud Volcano",
+                          icon: <Droplets className="w-3 h-3" />,
+                        },
+                        {
+                          value: "volcano",
+                          label: "Volcano",
+                          icon: <Flame className="w-3 h-3" />,
+                        },
+                      ]}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                    <SliderRow
+                      label="Brush Size"
+                      valueLabel={`${state.landformBrushRadius.toFixed(1)}m`}
+                      min={4.0}
+                      max={32.0}
+                      step={0.5}
+                      value={state.landformBrushRadius}
+                      onChange={(landformBrushRadius) =>
+                        onUpdateState({ landformBrushRadius })
+                      }
+                    />
+                    <SliderRow
+                      label="Height"
+                      valueLabel={`${state.landformHeight.toFixed(1)}m`}
+                      min={3.0}
+                      max={32.0}
+                      step={0.5}
+                      value={state.landformHeight}
+                      onChange={(landformHeight) =>
+                        onUpdateState({ landformHeight })
+                      }
+                    />
+                    <SliderRow
+                      label="Roughness"
+                      valueLabel={`${Math.round(state.landformRoughness * 100)}%`}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={state.landformRoughness}
+                      onChange={(landformRoughness) =>
+                        onUpdateState({ landformRoughness })
+                      }
+                    />
+                  </div>
+
+                  {state.landformKind !== "mountain" && (
+                    <div className="grid grid-cols-2 gap-4">
+                      <SliderRow
+                        label="Crater Depth"
+                        valueLabel={`${Math.round(state.landformCraterDepth * 100)}%`}
+                        min={0.1}
+                        max={1.0}
+                        step={0.05}
+                        value={state.landformCraterDepth}
+                        onChange={(landformCraterDepth) =>
+                          onUpdateState({ landformCraterDepth })
+                        }
+                      />
+                      <SliderRow
+                        label={
+                          state.landformKind === "volcano"
+                            ? "Lava Fill"
+                            : "Mud Fill"
+                        }
+                        valueLabel={`${Math.round(state.landformFillLevel * 100)}%`}
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={state.landformFillLevel}
+                        onChange={(landformFillLevel) =>
+                          onUpdateState({ landformFillLevel })
+                        }
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div
+                  style={{ backgroundColor: colors.cardSurface }}
+                  className={`${cardBottomRight("md:col-span-4")} p-3.5 flex flex-col justify-between gap-2`}
+                >
+                  <div>
+                    <div
+                      className="text-xs font-semibold"
+                      style={{ color: colors.textPrimary }}
+                    >
+                      Landforms ({state.landformFeatures.length})
+                    </div>
+                    <p
+                      className="text-[11px] mt-0.5"
+                      style={{ color: colors.textSecondary }}
+                    >
+                      Click to stamp a peak or drag to draw a mountain or volcano range.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={state.landformFeatures.length === 0}
+                      onClick={onUndoLandform}
+                      title="Undo last landform"
+                      aria-label="Undo last landform"
+                      style={{
+                        backgroundColor: colors.nestedElementSurface,
+                        color: colors.textPrimary,
+                        opacity: state.landformFeatures.length === 0 ? 0.45 : 1,
+                      }}
+                      className="flex-1 py-1.5 inline-flex items-center justify-center gap-1 rounded-full text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <Undo2 className="w-3 h-3" />
+                      <span>Undo</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={state.landformFeatures.length === 0}
+                      onClick={onClearLandforms}
+                      title="Clear all landforms"
+                      aria-label="Clear all landforms"
+                      style={{
+                        backgroundColor: colors.nestedElementSurface,
+                        color: colors.textPrimary,
+                        opacity: state.landformFeatures.length === 0 ? 0.45 : 1,
+                      }}
+                      className="flex-1 py-1.5 inline-flex items-center justify-center gap-1 rounded-full text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Clear</span>
                     </button>
                   </div>
                 </div>
